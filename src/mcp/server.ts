@@ -1,0 +1,16 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Config } from "../config.js";
+import { registerScaffoldServiceTool } from "./tools/scaffoldService.js";
+import { registerGetServiceStatusTool } from "./tools/getServiceStatus.js";
+
+export function createLaunchpadMcpServer(config: Config): McpServer {
+  const server = new McpServer({
+    name: "launchpad-platform-api",
+    version: "0.1.0",
+  });
+
+  registerScaffoldServiceTool(server, config);
+  registerGetServiceStatusTool(server, config);
+
+  return server;
+}

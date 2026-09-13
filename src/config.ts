@@ -1,0 +1,65 @@
+import { z } from "zod";
+
+// Fails fast, with a clear message, if the environment isn't set up
+// correctly — better than a confusing runtime error three calls deep into
+// a scaffold_service invocation.
+const envSchema = z.object({
+  PORT: z.coerce.number().int().positive().default(3000),
+
+  GITHUB_TOKEN: z.string().min(1, "GITHUB_TOKEN is required"),
+  GITHUB_OWNER: z.string().min(1),
+  SOURCE_TEMPLATE_REPO: z.string().min(1),
+  INFRA_TEMPLATE_REPO: z.string().min(1),
+  GITOPS_REPO: z.string().min(1),
+
+  ACR_NAME: z.string().min(1),
+  ACR_LOGIN_SERVER: z.string().min(1),
+  AZURE_TENANT_ID: z.string().uuid(),
+  AZURE_SUBSCRIPTION_ID: z.string().uuid(),
+  AKS_OIDC_ISSUER_URL: z.string().url(),
+  CHART_VERSION: z.string().min(1),
+
+  APP_AZURE_CLIENT_ID: z.string().uuid(),
+
+  TF_STATE_RG: z.string().min(1),
+  TF_STATE_SA: z.string().min(1),
+  TF_STATE_CONTAINER: z.string().min(1),
+
+  PLATFORM_API_AUDIENCE: z.string().min(1),
+  PLATFORM_API_ALLOWED_CLIENTS: z
+    .string()
+    .min(1)
+    .transform((s) => s.split(",").map((v) => v.trim()).filter(Boolean)),
+
+  ARGOCD_SERVER_URL: z.string().url().optional().or(z.literal("")),
+  ARGOCD_AUTH_TOKEN: z.string().optional().or(z.literal("")),
+});
+
+export type Config = z.infer<typeof envSchema> & {
+  argocd: { serverUrl: string; authToken: string } | null;
+};
+
+let cached: Config | undefined;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  if (cached) return cached;
+
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
+      .join("\n");
+    throw new Error(
+      `Invalid/missing environment configuration:\n${issues}\n\nSee .env.example for the full list of required variables.`,
+    );
+  }
+
+  const data = parsed.data;
+  const argocd =
+    data.ARGOCD_SERVER_URL && data.ARGOCD_AUTH_TOKEN
+      ? { serverUrl: data.ARGOCD_SERVER_URL, authToken: data.ARGOCD_AUTH_TOKEN }
+      : null;
+
+  cached = { ...data, argocd };
+  return cached;
+}

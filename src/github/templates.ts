@@ -1,0 +1,239 @@
+import type { Octokit } from "@octokit/rest";
+import { log } from "../util/log.js";
+
+/**
+ * Generates a new repo from a GitHub template repo (component map point 1:
+ * "bootstrap of core + infrastructure repos via GitHub templating").
+ */
+export async function createRepoFromTemplate(
+  octokit: Octokit,
+  owner: string,
+  templateRepo: string,
+  newRepoName: string,
+): Promise<{ htmlUrl: string; defaultBranch: string }> {
+  const { data } = await octokit.repos.createUsingTemplate({
+    template_owner: owner,
+    template_repo: templateRepo,
+    owner,
+    name: newRepoName,
+    include_all_branches: false,
+    private: false,
+  });
+
+  log.info("created repo from template", { templateRepo, newRepoName, url: data.html_url });
+  return { htmlUrl: data.html_url, defaultBranch: data.default_branch ?? "main" };
+}
+
+/**
+ * Creates or updates a single file via the Contents API — a real git
+ * commit and push under the hood, which is what lets this double as the
+ * trigger for the source repo's push-based build workflow.
+ */
+export async function putFileContents(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  path: string,
+  content: string,
+  message: string,
+  branch = "main",
+): Promise<{ commitSha: string }> {
+  let sha: string | undefined;
+  try {
+    const existing = await octokit.repos.getContent({ owner, repo, path, ref: branch });
+    if (!Array.isArray(existing.data) && existing.data.type === "file") {
+      sha = existing.data.sha;
+    }
+  } catch (err: any) {
+    if (err?.status !== 404) throw err;
+    // 404 is expected the first time a file is created — everything else
+    // is a real error worth surfacing.
+  }
+
+  const { data } = await octokit.repos.createOrUpdateFileContents({
+    owner,
+    repo,
+    path,
+    message,
+    content: Buffer.from(content, "utf-8").toString("base64"),
+    branch,
+    sha,
+  });
+
+  const commitSha = data.commit.sha;
+  if (!commitSha) {
+    throw new Error(`GitHub did not return a commit SHA for ${owner}/${repo}:${path}`);
+  }
+
+  log.info("committed file", { repo, path, commitSha });
+  return { commitSha };
+}
+
+/**
+ * Sets a repository (Actions) variable, creating it if it doesn't exist —
+ * used to hand each generated repo the platform-specific values its
+ * workflow needs (ACR name, tenant ID, Terraform state backend, ...)
+ * without baking them into the template.
+ */
+export async function setRepoVariable(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  name: string,
+  value: string,
+): Promise<void> {
+  try {
+    await octokit.actions.createRepoVariable({ owner, repo, name, value });
+  } catch (err: any) {
+    if (err?.status === 409) {
+      // Already exists (e.g. a re-run against a previously bootstrapped
+      // repo) — update it in place instead of failing.
+      await octokit.actions.updateRepoVariable({ owner, repo, name, value });
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Triggers a `workflow_dispatch` run and returns its run ID by polling the
+ * workflow's recent runs — the dispatch API itself doesn't return a run
+ * ID, which is a known GitHub Actions API limitation, not an oversight
+ * here. Matches the run created after `dispatchedAt`.
+ */
+export async function dispatchWorkflowAndGetRunId(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  workflowFile: string,
+  ref: string,
+  inputs: Record<string, string>,
+): Promise<number> {
+  const dispatchedAt = Date.now();
+
+  await octokit.actions.createWorkflowDispatch({
+    owner,
+    repo,
+    workflow_id: workflowFile,
+    ref,
+    inputs,
+  });
+
+  const runId = await pollUntil(
+    async () => {
+      const { data } = await octokit.actions.listWorkflowRuns({
+        owner,
+        repo,
+        workflow_id: workflowFile,
+        event: "workflow_dispatch",
+        per_page: 5,
+      });
+      const match = data.workflow_runs.find(
+        (r) => new Date(r.created_at).getTime() >= dispatchedAt - 5000,
+      );
+      return match?.id;
+    },
+    { intervalMs: 3000, timeoutMs: 60_000, label: `locate dispatched run for ${workflowFile}` },
+  );
+
+  log.info("dispatched workflow", { repo, workflowFile, runId });
+  return runId;
+}
+
+/**
+ * Polls a workflow run until it finishes, returning its conclusion.
+ * Throws if the run doesn't reach a terminal state within timeoutMs.
+ */
+export async function waitForWorkflowRun(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  runId: number,
+  opts: { intervalMs?: number; timeoutMs?: number } = {},
+): Promise<"success" | "failure" | "cancelled" | "timed_out" | string> {
+  const intervalMs = opts.intervalMs ?? 5000;
+  const timeoutMs = opts.timeoutMs ?? 10 * 60_000;
+
+  const conclusion = await pollUntil(
+    async () => {
+      const { data } = await octokit.actions.getWorkflowRun({ owner, repo, run_id: runId });
+      if (data.status !== "completed") return undefined;
+      return data.conclusion ?? "unknown";
+    },
+    { intervalMs, timeoutMs, label: `run ${runId} in ${repo} to complete` },
+  );
+
+  log.info("workflow run completed", { repo, runId, conclusion });
+  return conclusion;
+}
+
+/**
+ * Downloads a workflow run's artifact and parses it as JSON — how this
+ * platform gets launchpad-app-infra-template's `terraform output -json`
+ * back out of a GitHub Actions run, without needing to scrape the (public
+ * API-unstable) step summary HTML.
+ */
+export async function downloadJsonArtifact<T>(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  runId: number,
+  artifactName: string,
+): Promise<T> {
+  const { data: list } = await octokit.actions.listWorkflowRunArtifacts({
+    owner,
+    repo,
+    run_id: runId,
+  });
+  const artifact = list.artifacts.find((a) => a.name === artifactName);
+  if (!artifact) {
+    throw new Error(
+      `Artifact "${artifactName}" not found on run ${runId} in ${owner}/${repo} — did the workflow upload it?`,
+    );
+  }
+
+  const download = await octokit.actions.downloadArtifact({
+    owner,
+    repo,
+    artifact_id: artifact.id,
+    archive_format: "zip",
+  });
+
+  // downloadArtifact returns a redirect that Octokit follows, giving back
+  // the zip bytes directly as an ArrayBuffer.
+  const zipBuffer = Buffer.from(download.data as ArrayBuffer);
+  const json = await extractSingleJsonFileFromZip(zipBuffer);
+  return json as T;
+}
+
+// --- internal helpers -------------------------------------------------
+
+async function pollUntil<T>(
+  check: () => Promise<T | undefined>,
+  opts: { intervalMs: number; timeoutMs: number; label: string },
+): Promise<T> {
+  const deadline = Date.now() + opts.timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await check();
+    if (result !== undefined) return result;
+    await sleep(opts.intervalMs);
+  }
+  throw new Error(`Timed out waiting for: ${opts.label}`);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function extractSingleJsonFileFromZip(zipBuffer: Buffer): Promise<unknown> {
+  // Lazy import keeps this dependency out of the hot path for callers that
+  // never touch artifact downloads (e.g. pure unit tests of the renderer).
+  const { default: JSZip } = await import("jszip");
+  const zip = await JSZip.loadAsync(zipBuffer);
+  const files = Object.values(zip.files).filter((f) => !f.dir);
+  if (files.length === 0) {
+    throw new Error("Downloaded artifact zip contained no files");
+  }
+  const text = await files[0]!.async("text");
+  return JSON.parse(text);
+}
