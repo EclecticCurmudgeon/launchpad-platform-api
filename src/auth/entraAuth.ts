@@ -14,7 +14,11 @@ import { log } from "../util/log.js";
 // here. This is deliberately the ONLY auth mechanism in the MVP.
 
 export interface AuthedRequest extends Request {
-  auth?: { sub: string; appId: string };
+  // Named launchpadAuth, not auth — the MCP SDK's own Request typing
+  // reserves `auth` for its own OAuth-style AuthInfo shape
+  // ({token, clientId, scopes, ...}), and colliding with it on a
+  // differently-shaped object is a real type error, not a style choice.
+  launchpadAuth?: { sub: string; appId: string };
 }
 
 export function createEntraAuthMiddleware(config: Config) {
@@ -52,7 +56,7 @@ export function createEntraAuthMiddleware(config: Config) {
         return;
       }
 
-      req.auth = { sub: String(payload.sub ?? ""), appId };
+      req.launchpadAuth = { sub: String(payload.sub ?? ""), appId };
       next();
     } catch (err) {
       log.warn("rejected token: verification failed", {

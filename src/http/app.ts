@@ -34,7 +34,7 @@ export function createApp(config: Config): express.Express {
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
           transports.set(id, transport!);
-          log.info("mcp session initialized", { sessionId: id, appId: req.auth?.appId });
+          log.info("mcp session initialized", { sessionId: id, appId: req.launchpadAuth?.appId });
         },
       });
       transport.onclose = () => {
