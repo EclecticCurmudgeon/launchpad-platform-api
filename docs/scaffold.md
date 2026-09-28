@@ -69,3 +69,30 @@ without the fix): the run has already created the repo per the "no
 automatic rollback" note above. Delete the partially-created repo for
 that app name and retry the whole `scaffold_service` call — see
 "Retrying a failed run" above.
+
+## Gotcha: Actions API lags behind a freshly-created workflow file
+
+A deeper layer of the same asynchrony as above: even once `waitForRepoReady`
+confirms the branch exists, GitHub Actions itself can take a few more
+seconds after repo creation before it will resolve a `workflow_id` given
+as a **filename** (`build-push.yml`, `plan-apply.yml`) — the file is
+already committed and present, but querying or dispatching it by name
+returns:
+
+```
+Not Found - https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
+```
+
+(or the equivalent for `create-workflow-dispatch`) until Actions catches
+up. This does not mean the workflow is missing or misnamed — the trigger
+engine itself isn't affected by this lag (a push still runs the workflow
+once Actions has it), only the query/dispatch-by-filename API surface is.
+
+Both places this API is called retry through a 404 in this window instead
+of failing on the first attempt: `dispatchWorkflowAndGetRunId`'s call to
+`createWorkflowDispatch` (`src/github/templates.ts`), and
+`waitForRunMatchingCommit`'s call to `listWorkflowRuns`
+(`src/orchestrator.ts`). If you see this error on a build newer than this
+fix, something else is wrong — check the workflow file's name in the
+template actually matches what `orchestrator.ts` references
+(`build-push.yml` / `plan-apply.yml`).

@@ -167,13 +167,33 @@ export async function dispatchWorkflowAndGetRunId(
 ): Promise<number> {
   const dispatchedAt = Date.now();
 
-  await octokit.actions.createWorkflowDispatch({
-    owner,
-    repo,
-    workflow_id: workflowFile,
-    ref,
-    inputs,
-  });
+  // Right after a repo is created from a template, GitHub Actions can lag
+  // a few seconds before it will recognize a workflow file well enough to
+  // resolve workflow_id-by-filename — the file is already on the branch,
+  // but querying/dispatching it by name 404s until Actions catches up.
+  // Retry through that window instead of failing on the first attempt.
+  await pollUntil(
+    async () => {
+      try {
+        await octokit.actions.createWorkflowDispatch({
+          owner,
+          repo,
+          workflow_id: workflowFile,
+          ref,
+          inputs,
+        });
+        return true;
+      } catch (err: any) {
+        if (err?.status === 404) return undefined;
+        throw err;
+      }
+    },
+    {
+      intervalMs: 2000,
+      timeoutMs: 30_000,
+      label: `${workflowFile} to be recognized by Actions in ${owner}/${repo}`,
+    },
+  );
 
   const runId = await pollUntil(
     async () => {

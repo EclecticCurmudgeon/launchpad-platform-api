@@ -219,14 +219,21 @@ async function waitForRunMatchingCommit(
 ): Promise<number> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const { data } = await octokit.actions.listWorkflowRuns({
-      owner,
-      repo,
-      workflow_id: workflowFile,
-      head_sha: headSha,
-      per_page: 5,
-    });
-    if (data.workflow_runs[0]) return data.workflow_runs[0].id;
+    try {
+      const { data } = await octokit.actions.listWorkflowRuns({
+        owner,
+        repo,
+        workflow_id: workflowFile,
+        head_sha: headSha,
+        per_page: 5,
+      });
+      if (data.workflow_runs[0]) return data.workflow_runs[0].id;
+    } catch (err: any) {
+      // Same Actions-indexing lag as dispatchWorkflowAndGetRunId (see
+      // templates.ts) — a 404 here right after repo creation just means
+      // "not recognized yet," not "will never exist." Keep polling.
+      if (err?.status !== 404) throw err;
+    }
     await new Promise((r) => setTimeout(r, 3000));
   }
   throw new Error(
