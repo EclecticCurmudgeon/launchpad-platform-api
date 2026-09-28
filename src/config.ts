@@ -21,6 +21,13 @@ const envSchema = z.object({
 
   APP_AZURE_CLIENT_ID: z.string().uuid(),
 
+  // --- Azure / this API's own outbound identity, for managing federated
+  //     credentials on the app above via Microsoft Graph (see
+  //     src/azure/federatedCredentials.ts and docs/auth.md) ---
+  ORCHESTRATOR_AZURE_CLIENT_ID: z.string().uuid(),
+  ORCHESTRATOR_AZURE_CLIENT_SECRET: z.string().min(1),
+  APP_WORKFLOWS_OBJECT_ID: z.string().uuid(),
+
   TF_STATE_RG: z.string().min(1),
   TF_STATE_SA: z.string().min(1),
   TF_STATE_CONTAINER: z.string().min(1),

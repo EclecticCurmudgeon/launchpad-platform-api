@@ -1,0 +1,131 @@
+import { ClientSecretCredential } from "@azure/identity";
+import type { Config } from "../config.js";
+import { log } from "../util/log.js";
+
+const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
+const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
+const AZURE_AD_TOKEN_EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
+
+let cachedCredential: ClientSecretCredential | undefined;
+
+function getGraphCredential(config: Config): ClientSecretCredential {
+  if (!cachedCredential) {
+    cachedCredential = new ClientSecretCredential(
+      config.AZURE_TENANT_ID,
+      config.ORCHESTRATOR_AZURE_CLIENT_ID,
+      config.ORCHESTRATOR_AZURE_CLIENT_SECRET,
+    );
+  }
+  return cachedCredential;
+}
+
+async function graphRequest<T>(
+  config: Config,
+  method: "GET" | "POST" | "PATCH",
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const credential = getGraphCredential(config);
+  const token = await credential.getToken("https://graph.microsoft.com/.default");
+  if (!token) {
+    throw new Error(
+      "Failed to acquire a Microsoft Graph access token for the orchestrator identity " +
+        "(ORCHESTRATOR_AZURE_CLIENT_ID/ORCHESTRATOR_AZURE_CLIENT_SECRET) — check the secret " +
+        "hasn't expired and Application.ReadWrite.OwnedBy has been granted admin consent.",
+    );
+  }
+
+  const res = await fetch(`${GRAPH_BASE}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token.token}`,
+      "Content-Type": "application/json",
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Microsoft Graph ${method} ${path} returned ${res.status}: ${text}`);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+interface FederatedCredentialListResponse {
+  value: Array<{ id: string; name: string; issuer: string; subject: string; audiences: string[] }>;
+}
+
+/**
+ * Ensures the shared "generated app workflow" Entra app registration
+ * (APP_WORKFLOWS_OBJECT_ID) trusts OIDC tokens from this specific repo's
+ * GitHub Actions workflows on `branch`. Idempotent — safe to call on every
+ * scaffold_service invocation, including retries against an app that was
+ * already bootstrapped once.
+ *
+ * The subject format below assumes this GitHub account/org presents
+ * ID-based OIDC subjects (`owner-login@owner-id/repo-name@repo-id`), not
+ * the plain `owner/repo` form — see launchpad-platform-infra's
+ * docs/cluster.md ("Gotcha: GitHub may present an ID-based subject") for
+ * why, and note that a wildcard subject (`owner/*`) is NOT an option:
+ * Entra federated credentials require an exact match against the token's
+ * `sub` claim, which is exactly why this has to run per-repo, per-repo,
+ * right after each repo is created — not once, ahead of time, for "any
+ * future repo." `ownerId`/`repoId` come straight off the repo-creation
+ * response (see createRepoFromTemplate) so this needs no extra GitHub API
+ * call to determine them.
+ */
+export async function ensureFederatedCredentialForRepo(
+  config: Config,
+  params: {
+    ownerLogin: string;
+    ownerId: number;
+    repoName: string;
+    repoId: number;
+    branch: string;
+  },
+): Promise<void> {
+  const { ownerLogin, ownerId, repoName, repoId, branch } = params;
+  const name = sanitizeCredentialName(`gh-${ownerLogin}-${repoName}`);
+  const subject = `repo:${ownerLogin}@${ownerId}/${repoName}@${repoId}:ref:refs/heads/${branch}`;
+
+  const existing = await graphRequest<FederatedCredentialListResponse>(
+    config,
+    "GET",
+    `/applications/${config.APP_WORKFLOWS_OBJECT_ID}/federatedIdentityCredentials`,
+  );
+
+  const match = existing.value.find((c) => c.name === name);
+  const payload = { name, issuer: GITHUB_OIDC_ISSUER, subject, audiences: [AZURE_AD_TOKEN_EXCHANGE_AUDIENCE] };
+
+  if (match) {
+    if (match.subject === subject && match.issuer === GITHUB_OIDC_ISSUER) {
+      log.info("federated credential already up to date", { repoName, name });
+      return;
+    }
+    // Subject changed (e.g. the repo was deleted and recreated, getting a
+    // new numeric ID) — update in place rather than accumulate stale
+    // credentials with a repeated name.
+    await graphRequest(
+      config,
+      "PATCH",
+      `/applications/${config.APP_WORKFLOWS_OBJECT_ID}/federatedIdentityCredentials/${match.id}`,
+      payload,
+    );
+    log.info("federated credential updated", { repoName, name, subject });
+    return;
+  }
+
+  await graphRequest(
+    config,
+    "POST",
+    `/applications/${config.APP_WORKFLOWS_OBJECT_ID}/federatedIdentityCredentials`,
+    payload,
+  );
+  log.info("federated credential created", { repoName, name, subject });
+}
+
+function sanitizeCredentialName(raw: string): string {
+  // Graph federated credential names: letters, numbers, hyphens, underscores.
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 120);
+}

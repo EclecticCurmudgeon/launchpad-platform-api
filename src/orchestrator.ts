@@ -10,6 +10,7 @@ import {
 } from "./github/templates.js";
 import { buildChartValues, buildInstanceMetadata } from "./gitops/renderer.js";
 import { commitInstanceToGitops } from "./gitops/commit.js";
+import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { log } from "./util/log.js";
 import type {
   Descriptor,
@@ -58,6 +59,18 @@ export async function scaffoldService(
   log.info("scaffold_service: creating source repo", { appName: input.appName, sourceRepo });
   const source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, sourceRepo);
 
+  // Must happen before anything below triggers this repo's own workflow —
+  // build-push.yml's very first OIDC login attempt needs this credential
+  // to already exist. See azure/federatedCredentials.ts for why this can't
+  // be a single one-time credential set up ahead of time instead.
+  await ensureFederatedCredentialForRepo(config, {
+    ownerLogin: source.ownerLogin,
+    ownerId: source.ownerId,
+    repoName: sourceRepo,
+    repoId: source.repoId,
+    branch: source.defaultBranch,
+  });
+
   await setRepoVariable(octokit, owner, sourceRepo, "ACR_NAME", config.ACR_NAME);
   await setRepoVariable(octokit, owner, sourceRepo, "AZURE_CLIENT_ID", config.APP_AZURE_CLIENT_ID);
   await setRepoVariable(octokit, owner, sourceRepo, "AZURE_TENANT_ID", config.AZURE_TENANT_ID);
@@ -97,6 +110,16 @@ export async function scaffoldService(
   // --- 3. Infra repo: generate from template, configure, apply ---
   log.info("scaffold_service: creating infra repo", { appName: input.appName, infraRepo });
   const infra = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infraRepo);
+
+  // Same reasoning as the source repo above — plan-apply.yml's OIDC login
+  // needs this credential to exist before dispatchWorkflowAndGetRunId runs.
+  await ensureFederatedCredentialForRepo(config, {
+    ownerLogin: infra.ownerLogin,
+    ownerId: infra.ownerId,
+    repoName: infraRepo,
+    repoId: infra.repoId,
+    branch: infra.defaultBranch,
+  });
 
   await setRepoVariable(octokit, owner, infraRepo, "AZURE_CLIENT_ID", config.APP_AZURE_CLIENT_ID);
   await setRepoVariable(octokit, owner, infraRepo, "AZURE_TENANT_ID", config.AZURE_TENANT_ID);

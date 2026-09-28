@@ -5,23 +5,44 @@ import { log } from "../util/log.js";
  * Generates a new repo from a GitHub template repo (component map point 1:
  * "bootstrap of core + infrastructure repos via GitHub templating").
  */
+export interface CreatedRepo {
+  htmlUrl: string;
+  defaultBranch: string;
+  /** Numeric repo/owner IDs, straight off the creation response — needed
+   *  by ensureFederatedCredentialForRepo (see ../azure/federatedCredentials.ts)
+   *  to build this account's ID-based OIDC subject without a second API call. */
+  repoId: number;
+  ownerId: number;
+  ownerLogin: string;
+}
+
 export async function createRepoFromTemplate(
   octokit: Octokit,
   owner: string,
   templateRepo: string,
   newRepoName: string,
-): Promise<{ htmlUrl: string; defaultBranch: string }> {
+): Promise<CreatedRepo> {
   const { data } = await octokit.repos.createUsingTemplate({
     template_owner: owner,
     template_repo: templateRepo,
     owner,
     name: newRepoName,
     include_all_branches: false,
-    private: false,
+    // Every app this platform bootstraps is private by default — this
+    // was flagged early as a fix-me (it briefly defaulted to false, which
+    // would have made every future generated app repo public) and is now
+    // fixed here rather than left as a manual gh repo edit per repo.
+    private: true,
   });
 
   log.info("created repo from template", { templateRepo, newRepoName, url: data.html_url });
-  return { htmlUrl: data.html_url, defaultBranch: data.default_branch ?? "main" };
+  return {
+    htmlUrl: data.html_url,
+    defaultBranch: data.default_branch ?? "main",
+    repoId: data.id,
+    ownerId: data.owner.id,
+    ownerLogin: data.owner.login,
+  };
 }
 
 /**

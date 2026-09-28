@@ -55,6 +55,74 @@ A request failing any of these gets `401` (bad/missing/unverifiable token)
 or `403` (verifiable token, but the caller isn't on the allow-list) — never
 a silent pass-through.
 
+## Federated credentials for generated repos (scaffold_service's own Graph auth)
+
+Separate from everything above, which is about *callers authenticating to
+this API*: `scaffold_service` also needs to add a federated credential to
+`launchpad-app-workflows` (the shared identity every generated repo's
+GitHub Actions workflow uses) for each new `<app>-src`/`<app>-infra` repo
+it creates, so that repo's very first workflow run can log in via OIDC.
+
+This can't be a single credential set up once, ahead of time, covering
+"any future repo": Entra federated credentials require an *exact* match
+against the token's `sub` claim, and Azure doesn't support a wildcard
+subject like `repo:<owner>/*:...` — a literal `*` character will never
+match a real token. It also can't be created before the repo exists,
+because (at least on this account) GitHub's OIDC subject claim embeds the
+repo's and owner's numeric IDs, not just their names — see
+`launchpad-platform-infra`'s `docs/cluster.md` ("Gotcha: GitHub may
+present an ID-based subject") for where that was first discovered. So
+this has to run per-repo, right after that repo is created — which is
+exactly what `src/azure/federatedCredentials.ts`'s
+`ensureFederatedCredentialForRepo` does, called from `orchestrator.ts`
+right after each `createRepoFromTemplate`.
+
+For this API to call Microsoft Graph and manage `launchpad-app-workflows`'s
+federated credentials, it needs its own outbound identity — everything
+else in this file is about *validating* a token someone else already has;
+this is the one place this API itself holds a credential and calls out.
+That's a deliberate, narrowly-scoped exception to OIDC-everywhere: unlike
+a GitHub Actions job, a long-running local process has no equivalent
+issuer that can vouch for it, so a stored secret is the honest trade-off
+here (see the POC's decision to accept this rather than require hosting
+this API in Azure with a Managed Identity just to avoid one secret).
+
+### One-time setup
+
+```bash
+# launchpad-app-workflows already exists (see the two template repos'
+# docs/workflow.md) — this looks up its Graph OBJECT id, which is
+# different from the appId/client ID already in APP_AZURE_CLIENT_ID.
+APP_WORKFLOWS_OBJECT_ID=$(az ad app show --id "$APP_AZURE_CLIENT_ID" --query id -o tsv)
+
+# Register this API's own outbound identity. Its only job is calling
+# Microsoft Graph on scaffold_service's behalf.
+ORCHESTRATOR_APP_ID=$(az ad app create --display-name "launchpad-orchestrator" --query appId -o tsv)
+az ad sp create --id "$ORCHESTRATOR_APP_ID"
+ORCHESTRATOR_SP_ID=$(az ad sp show --id "$ORCHESTRATOR_APP_ID" --query id -o tsv)
+
+# Make it an owner of launchpad-app-workflows — this is what
+# Application.ReadWrite.OwnedBy actually scopes access to (this app and
+# nothing else Entra-wide, not Application.ReadWrite.All).
+az ad app owner add --id "$APP_AZURE_CLIENT_ID" --owner-object-id "$ORCHESTRATOR_SP_ID"
+
+# Grant + admin-consent Application.ReadWrite.OwnedBy — looked up by name
+# via Microsoft Graph's own service principal rather than a hardcoded
+# permission GUID:
+GRAPH_SP_ID=$(az ad sp list --filter "appId eq '00000003-0000-0000-c000-000000000000'" --query "[0].id" -o tsv)
+OWNED_BY_PERM_ID=$(az ad sp show --id "$GRAPH_SP_ID" --query "appRoles[?value=='Application.ReadWrite.OwnedBy'].id" -o tsv)
+az ad app permission add --id "$ORCHESTRATOR_APP_ID" --api 00000003-0000-0000-c000-000000000000 --api-permissions "${OWNED_BY_PERM_ID}=Role"
+az ad app permission admin-consent --id "$ORCHESTRATOR_APP_ID"
+
+# The secret platform-api itself will use to call Graph:
+az ad app credential reset --id "$ORCHESTRATOR_APP_ID"   # note the client secret
+```
+
+**Carry forward:** `ORCHESTRATOR_APP_ID` → `.env`'s
+`ORCHESTRATOR_AZURE_CLIENT_ID`, the secret from the last command →
+`ORCHESTRATOR_AZURE_CLIENT_SECRET`, `APP_WORKFLOWS_OBJECT_ID` → the
+same-named `.env` variable.
+
 ## Deferred, not forgotten: interactive user sign-in
 
 Once the service-to-service path is proven, the fast-follow is an OAuth2
