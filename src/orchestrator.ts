@@ -6,6 +6,7 @@ import {
   downloadJsonArtifact,
   putFileContents,
   setRepoVariable,
+  waitForRepoReady,
   waitForWorkflowRun,
 } from "./github/templates.js";
 import { buildChartValues, buildInstanceMetadata } from "./gitops/renderer.js";
@@ -58,6 +59,7 @@ export async function scaffoldService(
   // --- 1. Source repo: generate from template, write real descriptor.yaml ---
   log.info("scaffold_service: creating source repo", { appName: input.appName, sourceRepo });
   const source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, sourceRepo);
+  await waitForRepoReady(octokit, owner, sourceRepo, source.defaultBranch);
 
   // Must happen before anything below triggers this repo's own workflow —
   // build-push.yml's very first OIDC login attempt needs this credential
@@ -110,6 +112,7 @@ export async function scaffoldService(
   // --- 3. Infra repo: generate from template, configure, apply ---
   log.info("scaffold_service: creating infra repo", { appName: input.appName, infraRepo });
   const infra = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infraRepo);
+  await waitForRepoReady(octokit, owner, infraRepo, infra.defaultBranch);
 
   // Same reasoning as the source repo above — plan-apply.yml's OIDC login
   // needs this credential to exist before dispatchWorkflowAndGetRunId runs.

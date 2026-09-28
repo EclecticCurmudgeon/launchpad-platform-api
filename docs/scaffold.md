@@ -38,3 +38,34 @@ The MCP endpoint is plain Streamable HTTP — you can drive it with `curl`
 for testing before wiring up an actual MCP-capable agent. See
 `local-dev.md` for a full worked example using the MCP Inspector, which is
 easier than hand-rolling the JSON-RPC framing yourself.
+
+## Gotcha: repo creation from a template is asynchronous
+
+`POST /repos/{owner}/{repo}/generate` (what step 1 and step 5 call under
+the hood) returns as soon as the repo *object* exists — it does not wait
+for GitHub to finish copying the template's files and creating the
+initial commit/branch, which happens in a background job a short time
+later. Writing to the repo immediately after creation (step 1's
+`descriptor.yaml` commit, in particular) can land inside that window and
+collide with GitHub's own generation job, surfacing as:
+
+```
+Reference already exists - https://docs.github.com/rest/repos/contents#create-or-update-file-contents
+```
+
+This looks like a request/permissions problem because of which endpoint's
+docs link gets attached to the error, but it isn't one — it's a timing
+race, and it's intermittent (won't reproduce every time, which makes it
+worse to debug live).
+
+Fixed by `waitForRepoReady` in `src/github/templates.ts`: after creating a
+repo from a template, poll `GET /repos/{owner}/{repo}/branches/{branch}`
+until it stops 404ing (up to 30s) before doing anything else with the
+repo. Both call sites in `orchestrator.ts` (source repo, infra repo) wait
+on this before their first write.
+
+If you hit this anyway (timeout exceeded, or an older build of this repo
+without the fix): the run has already created the repo per the "no
+automatic rollback" note above. Delete the partially-created repo for
+that app name and retry the whole `scaffold_service` call — see
+"Retrying a failed run" above.

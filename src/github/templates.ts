@@ -46,6 +46,41 @@ export async function createRepoFromTemplate(
 }
 
 /**
+ * Waits for a just-created from-template repo to actually be populated.
+ * `createUsingTemplate` returns as soon as the repo object exists, but
+ * GitHub copies the template's files and creates the initial commit/branch
+ * asynchronously in the background. Writing to the repo immediately after
+ * creation can land in that window and collide with GitHub's own
+ * generation job — this surfaces as a confusing "Reference already
+ * exists" 422 from the Contents API, which has nothing to do with the
+ * caller's request being wrong. Polling for the branch to exist before
+ * the first write closes that race.
+ */
+export async function waitForRepoReady(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  branch: string,
+): Promise<void> {
+  await pollUntil(
+    async () => {
+      try {
+        await octokit.repos.getBranch({ owner, repo, branch });
+        return true;
+      } catch (err: any) {
+        if (err?.status === 404) return undefined;
+        throw err;
+      }
+    },
+    {
+      intervalMs: 1000,
+      timeoutMs: 30_000,
+      label: `${owner}/${repo} to finish generating from its template`,
+    },
+  );
+}
+
+/**
  * Creates or updates a single file via the Contents API — a real git
  * commit and push under the hood, which is what lets this double as the
  * trigger for the source repo's push-based build workflow.
