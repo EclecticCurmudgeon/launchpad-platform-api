@@ -10,10 +10,21 @@ else already obtained.
 
 1. **Register an app for this API** (the resource/audience):
    ```bash
-   az ad app create --display-name "launchpad-platform-api" \
-     --identifier-uris "api://launchpad-platform-api"
+   az ad app create --display-name "launchpad-platform-api"
    ```
-   Use its `identifierUris` value as `PLATFORM_API_AUDIENCE`.
+   A bare custom identifier URI like `api://launchpad-platform-api` is
+   rejected by most tenants' default policy — it has to contain a
+   verified domain, your tenant ID, or the app's own ID. Set it as a
+   second step, scoped to your tenant ID:
+   ```bash
+   PLATFORM_API_APP_ID=$(az ad app list --display-name "launchpad-platform-api" --query "[0].appId" -o tsv)
+   TENANT_ID=$(az account show --query tenantId -o tsv)
+   az ad app update --id "$PLATFORM_API_APP_ID" \
+     --identifier-uris "api://$TENANT_ID/launchpad-platform-api"
+   ```
+   Use the resolved `api://<tenant-id>/launchpad-platform-api` string as
+   `PLATFORM_API_AUDIENCE` — not the bare literal shown in `.env.example`,
+   which is a placeholder.
 
 2. **Register an app for each caller** (e.g. the MCP-capable agent):
    ```bash
