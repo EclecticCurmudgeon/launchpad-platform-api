@@ -6,6 +6,21 @@ credentials (client-credentials flow), and presents it to this API. This
 API never handles a credential itself — only validates a token someone
 else already obtained.
 
+## Where the secrets below actually come from now
+
+Everything under "One-time Entra ID setup" below still describes the real
+one-time setup — an app registration has to exist, and (for the
+orchestrator app) it still needs a Graph permission admin-consented by a
+human once. What changed is **how the resulting secret values get into
+this app's hands**: `launchpad-platform-infra//cluster/identity.tf` now
+creates the `launchpad-orchestrator` app registration and its client
+secret as code, and writes the secret directly into a Key Vault — nobody
+runs `az ad app credential reset` and copies a value into `.env` anymore.
+Set `AZURE_KEY_VAULT_URI` (see `.env.example`) and this app fetches it
+(and `GITHUB_TOKEN`/`PLATFORM_INFRA_READ_TOKEN`/`ARGOCD_AUTH_TOKEN`)
+automatically at startup. Full picture, including exactly which steps are
+still manual and why: `launchpad-platform-infra/docs/secrets.md`.
+
 ## One-time Entra ID setup
 
 1. **Register an app for this API** (the resource/audience):

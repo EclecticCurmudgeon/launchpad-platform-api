@@ -1,9 +1,9 @@
 import "dotenv/config";
-import { loadConfig } from "./config.js";
+import { resolveConfig } from "./config.js";
 import { createApp } from "./http/app.js";
 import { log } from "./util/log.js";
 
-const config = loadConfig();
+const config = await resolveConfig();
 const app = createApp(config);
 
 app.listen(config.PORT, () => {

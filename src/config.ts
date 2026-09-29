@@ -1,10 +1,18 @@
 import { z } from "zod";
+import { hydrateSecretsFromKeyVault } from "./azure/keyVaultSecrets.js";
 
 // Fails fast, with a clear message, if the environment isn't set up
 // correctly — better than a confusing runtime error three calls deep into
 // a scaffold_service invocation.
 const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
+
+  // Set to pull ORCHESTRATOR_AZURE_CLIENT_ID/SECRET, GITHUB_TOKEN,
+  // PLATFORM_INFRA_READ_TOKEN and ARGOCD_AUTH_TOKEN from Key Vault
+  // automatically instead of requiring them in .env — see
+  // resolveConfig() below and launchpad-platform-infra/docs/secrets.md.
+  // Any of those still set directly in the environment take precedence.
+  AZURE_KEY_VAULT_URI: z.string().url().optional().or(z.literal("")),
 
   GITHUB_TOKEN: z.string().min(1, "GITHUB_TOKEN is required"),
   GITHUB_OWNER: z.string().min(1),
@@ -74,4 +82,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   cached = { ...data, argocd };
   return cached;
+}
+
+
+/**
+ * Same as loadConfig, but first fills in whatever secrets are missing
+ * from Key Vault (see hydrateSecretsFromKeyVault). This is the entry
+ * point actual app startup should use; loadConfig() stays synchronous and
+ * vault-free for tests and any caller that doesn't want the network call.
+ */
+export async function resolveConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Config> {
+  await hydrateSecretsFromKeyVault(env);
+  return loadConfig(env);
 }

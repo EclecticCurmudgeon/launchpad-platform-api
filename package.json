@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@azure/identity": "^4.5.0",
+    "@azure/keyvault-secrets": "^4.9.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "@octokit/rest": "^21.0.2",
     "dotenv": "^16.4.5",
