@@ -136,3 +136,15 @@ the package through `createRequire` (its CommonJS build, same API, no
 resolution bug) instead of a normal `import`. If a future
 `npm update` reintroduces this, that's the fix to reapply — not a reason
 to suspect a broken local install.
+
+## Gotcha: launchpad-app-workflows needs User Access Administrator too
+
+Step 7's Terraform apply grants RBAC roles to the app's own managed
+identity (Key Vault Secrets User, Storage Blob Data Contributor) as part
+of provisioning it — that's a `Microsoft.Authorization/roleAssignments/write`
+operation, which Contributor alone can't do. This is a one-time grant on
+`launchpad-app-workflows` (the shared identity behind every generated
+app's `plan-apply.yml`), not something scaffold_service can or should
+paper over per-app. See `launchpad-app-infra-template`'s `docs/identity.md`
+for the exact command — same underlying rule as the equivalent gotcha for
+`launchpad-cluster-apply` in `launchpad-platform-infra`.
