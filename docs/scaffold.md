@@ -96,3 +96,43 @@ of failing on the first attempt: `dispatchWorkflowAndGetRunId`'s call to
 fix, something else is wrong — check the workflow file's name in the
 template actually matches what `orchestrator.ts` references
 (`build-push.yml` / `plan-apply.yml`).
+
+## Gotcha: the per-run GITHUB_TOKEN doesn't reach other repos
+
+Step 7's `plan-apply.yml` run can fail at `terraform init` with:
+
+```
+fatal: could not read Username for 'https://github.com': No such device or address
+```
+
+This is `launchpad-app-infra-template`'s Terraform trying to `git clone`
+the shared `storage`/`keyvault` modules out of `launchpad-platform-infra`
+— a different, private repo from `<app>-infra` itself. GitHub Actions'
+automatic per-run `GITHUB_TOKEN` is scoped only to the repo the workflow
+is running in, so it can't authenticate that clone, private-repo-owned-by-
+the-same-account or not.
+
+Fixed by `setRepoSecret` in `src/github/templates.ts`: `scaffold_service`
+provisions a `PLATFORM_INFRA_READ_TOKEN` Actions secret into every
+generated `<app>-infra` repo (step 6, before dispatching `plan-apply.yml`),
+which that workflow uses to authenticate its git traffic. Requires one
+manual one-time setup — see `docs/auth.md`'s "Cross-repo git access for
+generated infra repos' own Terraform" section — namely, `.env`'s
+`PLATFORM_INFRA_READ_TOKEN` being a real fine-grained PAT rather than
+empty. If you hit this on a run *after* that's configured, check the
+failing repo's Settings → Secrets and variables → Actions to confirm the
+secret actually landed (an encryption/upload bug would fail silently from
+Terraform's point of view — it'd just see a missing/wrong credential).
+
+## Gotcha: libsodium-wrappers' ESM build is broken under plain Node
+
+If you see `ERR_MODULE_NOT_FOUND` for
+`libsodium-wrappers/dist/modules-esm/libsodium.mjs` when starting the
+server, that's a packaging bug in `libsodium-wrappers` itself — its
+published `import`-condition entry point references a companion file that
+Node's native ESM resolver can't actually find, independent of anything in
+this repo's own setup. `src/github/templates.ts` sidesteps it by loading
+the package through `createRequire` (its CommonJS build, same API, no
+resolution bug) instead of a normal `import`. If a future
+`npm update` reintroduces this, that's the fix to reapply — not a reason
+to suspect a broken local install.

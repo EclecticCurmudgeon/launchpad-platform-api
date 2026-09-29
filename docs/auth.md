@@ -142,3 +142,31 @@ human operator's own Entra identity — not a shared app credential —
 authorizes each bootstrap request. That's a genuinely different auth flow
 (3-legged, not 2-legged), not a small tweak to `entraAuth.ts`, which is why
 it's scoped out of the MVP rather than half-built here.
+
+## Cross-repo git access for generated infra repos' own Terraform
+
+A third, unrelated auth path from the two above: every generated
+`<app>-infra` repo's `plan-apply.yml` needs to `git clone`
+`launchpad-platform-infra` (for the shared `storage`/`keyvault` Terraform
+modules), which is a *different, private* repo from the one the workflow
+is running in. The GITHUB_TOKEN GitHub Actions hands a workflow run
+automatically is scoped only to that run's own repo — it can't reach any
+other repo, private or not, even one owned by the same account.
+
+**One-time setup:**
+
+1. Create a **fine-grained personal access token** at
+   `github.com/settings/tokens?type=beta`, restricted to the single
+   repository `launchpad-platform-infra`, with **Contents: Read-only**
+   permission and nothing else.
+2. Put its value in `.env` as `PLATFORM_INFRA_READ_TOKEN`.
+
+From there it's automatic: `scaffold_service` encrypts this value against
+each generated `<app>-infra` repo's own public key (`setRepoSecret` in
+`src/github/templates.ts`) and uploads it as that repo's
+`PLATFORM_INFRA_READ_TOKEN` Actions secret, right after creating the repo
+and before dispatching `plan-apply.yml`. That workflow's own "Configure
+git for private module access" step then points all `github.com` git
+traffic at it for the duration of the run. See
+`launchpad-app-infra-template`'s `docs/terraform.md` for the workflow side
+of this.

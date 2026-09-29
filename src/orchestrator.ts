@@ -5,6 +5,7 @@ import {
   dispatchWorkflowAndGetRunId,
   downloadJsonArtifact,
   putFileContents,
+  setRepoSecret,
   setRepoVariable,
   waitForRepoReady,
   waitForWorkflowRun,
@@ -113,6 +114,12 @@ export async function scaffoldService(
   log.info("scaffold_service: creating infra repo", { appName: input.appName, infraRepo });
   const infra = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infraRepo);
   await waitForRepoReady(octokit, owner, infraRepo, infra.defaultBranch);
+
+  // Lets this repo's own plan-apply.yml git-clone the shared storage/
+  // keyvault modules out of launchpad-platform-infra — a different,
+  // private repo the ambient per-run GITHUB_TOKEN can't reach. Must exist
+  // before dispatchWorkflowAndGetRunId triggers terraform init below.
+  await setRepoSecret(octokit, owner, infraRepo, "PLATFORM_INFRA_READ_TOKEN", config.PLATFORM_INFRA_READ_TOKEN);
 
   // Same reasoning as the source repo above — plan-apply.yml's OIDC login
   // needs this credential to exist before dispatchWorkflowAndGetRunId runs.

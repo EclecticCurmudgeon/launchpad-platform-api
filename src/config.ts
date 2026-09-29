@@ -27,6 +27,11 @@ const envSchema = z.object({
   ORCHESTRATOR_AZURE_CLIENT_ID: z.string().uuid(),
   ORCHESTRATOR_AZURE_CLIENT_SECRET: z.string().min(1),
   APP_WORKFLOWS_OBJECT_ID: z.string().uuid(),
+  // Read-only PAT scoped to launchpad-platform-infra — pushed as an
+  // encrypted Actions secret into every generated <app>-infra repo so its
+  // Terraform can `git clone` the shared storage/keyvault modules from a
+  // private repo other than itself. See docs/auth.md.
+  PLATFORM_INFRA_READ_TOKEN: z.string().min(1),
 
   TF_STATE_RG: z.string().min(1),
   TF_STATE_SA: z.string().min(1),

@@ -1,5 +1,14 @@
 import type { Octokit } from "@octokit/rest";
+import { createRequire } from "node:module";
 import { log } from "../util/log.js";
+
+// libsodium-wrappers' published "import"-condition entry point (the ESM
+// build) references a companion file that Node's native ESM loader can't
+// actually resolve — a real packaging issue in that library, not anything
+// specific to this project. Its CommonJS entry point doesn't have this
+// problem and exposes the identical API, so load it that way instead.
+const require = createRequire(import.meta.url);
+const sodium = require("libsodium-wrappers");
 
 /**
  * Generates a new repo from a GitHub template repo (component map point 1:
@@ -149,6 +158,42 @@ export async function setRepoVariable(
     }
     throw err;
   }
+}
+
+/**
+ * Sets a repository (Actions) *secret* — same idempotent create-or-update
+ * shape as setRepoVariable above, but secrets must be encrypted client-side
+ * against the target repo's own public key before they can be uploaded
+ * (GitHub never sees the plaintext in transit). Used to give a generated
+ * <app>-infra repo read access to launchpad-platform-infra for its
+ * Terraform module fetches — see docs/auth.md for why this is needed at
+ * all (the ambient GITHUB_TOKEN a workflow run gets is scoped only to the
+ * repo it's running in, never a different one).
+ */
+export async function setRepoSecret(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  secretName: string,
+  value: string,
+): Promise<void> {
+  const { data: publicKey } = await octokit.actions.getRepoPublicKey({ owner, repo });
+
+  await sodium.ready;
+  const keyBytes = sodium.from_base64(publicKey.key, sodium.base64_variants.ORIGINAL);
+  const valueBytes = sodium.from_string(value);
+  const encryptedBytes = sodium.crypto_box_seal(valueBytes, keyBytes);
+  const encryptedValue = sodium.to_base64(encryptedBytes, sodium.base64_variants.ORIGINAL);
+
+  await octokit.actions.createOrUpdateRepoSecret({
+    owner,
+    repo,
+    secret_name: secretName,
+    encrypted_value: encryptedValue,
+    key_id: publicKey.key_id,
+  });
+
+  log.info("set repo secret", { repo, secretName });
 }
 
 /**
