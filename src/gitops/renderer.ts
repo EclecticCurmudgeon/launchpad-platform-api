@@ -28,6 +28,17 @@ export interface ChartValues {
 }
 
 /**
+ * Name of an app's generated source repo. The image is pushed to ACR under
+ * this same name: launchpad-dotnet-app-template's build-push.yml uses
+ * `github.event.repository.name` as IMAGE_NAME. So this one function names
+ * both the repo the orchestrator creates and the image the chart pulls;
+ * keep them derived from here so they can't drift apart again.
+ */
+export function sourceRepoName(app: string): string {
+  return `${app}-src`;
+}
+
+/**
  * Merges an app's descriptor, its Terraform outputs, and the built image
  * tag into the shared chart's values.yaml shape. See
  * launchpad-platform-infra/docs/chart.md for the schema this must match.
@@ -48,7 +59,7 @@ export function buildChartValues(
       {
         name: "web",
         image: {
-          repository: `${acrLoginServer}/${descriptor.app}`,
+          repository: `${acrLoginServer}/${sourceRepoName(descriptor.app)}`,
           tag: imageTag,
         },
         port: descriptor.port,
