@@ -10,7 +10,8 @@ const SECRET_NAME_TO_ENV_VAR: Record<string, string> = {
   "orchestrator-azure-client-id": "ORCHESTRATOR_AZURE_CLIENT_ID",
   "orchestrator-azure-client-secret": "ORCHESTRATOR_AZURE_CLIENT_SECRET",
   "github-token": "GITHUB_TOKEN",
-  "platform-infra-read-token": "PLATFORM_INFRA_READ_TOKEN",
+  "module-reader-app-id": "MODULE_READER_APP_ID",
+  "module-reader-private-key": "MODULE_READER_PRIVATE_KEY",
   "argocd-auth-token": "ARGOCD_AUTH_TOKEN",
 };
 

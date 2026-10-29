@@ -146,14 +146,14 @@ automatic per-run `GITHUB_TOKEN` is scoped only to the repo the workflow
 is running in, so it can't authenticate that clone, private-repo-owned-by-
 the-same-account or not.
 
-Fixed by `setRepoSecret` in `src/github/templates.ts`: `scaffold_service`
-provisions a `PLATFORM_INFRA_READ_TOKEN` Actions secret into every
-generated `<app>-infra` repo (step 6, before dispatching `plan-apply.yml`),
-which that workflow uses to authenticate its git traffic. Requires one
-manual one-time setup — see `docs/auth.md`'s "Cross-repo git access for
-generated infra repos' own Terraform" section — namely, `.env`'s
-`PLATFORM_INFRA_READ_TOKEN` being a real fine-grained PAT rather than
-empty. If you hit this on a run *after* that's configured, check the
+Fixed by giving every generated `<app>-infra` repo the
+`launchpad-module-reader` GitHub App's id (`MODULE_READER_APP_ID` variable)
+and private key (`MODULE_READER_PRIVATE_KEY` secret, via `setRepoSecret`)
+before dispatching `plan-apply.yml`; the workflow mints a short-lived
+installation token from them. One-time setup: `docs/auth.md`'s "Cross-repo
+git access for generated infra repos' own Terraform" section. (Until
+2026-10-29 this was a fine-grained PAT, `PLATFORM_INFRA_READ_TOKEN`, which
+expired.) If you hit this on a run *after* that's configured, check the
 failing repo's Settings → Secrets and variables → Actions to confirm the
 secret actually landed (an encryption/upload bug would fail silently from
 Terraform's point of view — it'd just see a missing/wrong credential).

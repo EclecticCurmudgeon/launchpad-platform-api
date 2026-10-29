@@ -168,20 +168,24 @@ is running in. The GITHUB_TOKEN GitHub Actions hands a workflow run
 automatically is scoped only to that run's own repo — it can't reach any
 other repo, private or not, even one owned by the same account.
 
-**One-time setup:**
+**One-time setup (since 2026-10-29: a GitHub App, not a PAT):**
 
-1. Create a **fine-grained personal access token** at
-   `github.com/settings/tokens?type=beta`, restricted to the single
-   repository `launchpad-platform-infra`, with **Contents: Read-only**
-   permission and nothing else.
-2. Put its value in `.env` as `PLATFORM_INFRA_READ_TOKEN`.
+1. Create a GitHub App `launchpad-module-reader` on `EclecticCurmudgeon`:
+   webhook inactive, Repository permissions **Contents: Read-only** only,
+   installable only on this account. Note its App ID; generate a private
+   key (`.pem`).
+2. Install it on `launchpad-platform-infra` only.
+3. Store both in the platform Key Vault as `module-reader-app-id` and
+   `module-reader-private-key` (needs Key Vault Secrets Officer briefly;
+   see `launchpad-platform-infra/docs/secrets.md`).
 
-From there it's automatic: `scaffold_service` encrypts this value against
-each generated `<app>-infra` repo's own public key (`setRepoSecret` in
-`src/github/templates.ts`) and uploads it as that repo's
-`PLATFORM_INFRA_READ_TOKEN` Actions secret, right after creating the repo
-and before dispatching `plan-apply.yml`. That workflow's own "Configure
-git for private module access" step then points all `github.com` git
-traffic at it for the duration of the run. See
-`launchpad-app-infra-template`'s `docs/terraform.md` for the workflow side
-of this.
+From there it's automatic: `scaffold_service` sets each generated
+`<app>-infra` repo's `MODULE_READER_APP_ID` Actions variable and encrypts
+the key into its `MODULE_READER_PRIVATE_KEY` Actions secret
+(`setRepoSecret` in `src/github/templates.ts`), right after creating the
+repo and before dispatching `plan-apply.yml`. That workflow mints a 1-hour
+installation token with `actions/create-github-app-token`, and its
+"Configure git for private module access" step points all `github.com` git
+traffic at it for the run. The private key doesn't expire, unlike the
+fine-grained PAT (`PLATFORM_INFRA_READ_TOKEN`) this replaced, which expired
+mid-demo. See `launchpad-app-infra-template`'s `docs/terraform.md`.

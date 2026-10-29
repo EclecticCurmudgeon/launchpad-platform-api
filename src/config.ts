@@ -8,7 +8,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
 
   // Set to pull ORCHESTRATOR_AZURE_CLIENT_ID/SECRET, GITHUB_TOKEN,
-  // PLATFORM_INFRA_READ_TOKEN and ARGOCD_AUTH_TOKEN from Key Vault
+  // MODULE_READER_APP_ID/MODULE_READER_PRIVATE_KEY and ARGOCD_AUTH_TOKEN from Key Vault
   // automatically instead of requiring them in .env — see
   // resolveConfig() below and launchpad-platform-infra/docs/secrets.md.
   // Any of those still set directly in the environment take precedence.
@@ -35,11 +35,14 @@ const envSchema = z.object({
   ORCHESTRATOR_AZURE_CLIENT_ID: z.string().uuid(),
   ORCHESTRATOR_AZURE_CLIENT_SECRET: z.string().min(1),
   APP_WORKFLOWS_OBJECT_ID: z.string().uuid(),
-  // Read-only PAT scoped to launchpad-platform-infra — pushed as an
-  // encrypted Actions secret into every generated <app>-infra repo so its
-  // Terraform can `git clone` the shared storage/keyvault modules from a
-  // private repo other than itself. See docs/auth.md.
-  PLATFORM_INFRA_READ_TOKEN: z.string().min(1),
+  // The launchpad-module-reader GitHub App (Contents: Read on
+  // launchpad-platform-infra only). Its id and private key are handed to
+  // every generated <app>-infra repo (variable + secret); that repo's
+  // plan-apply.yml mints a 1-hour installation token per run so terraform
+  // init can `git clone` the shared modules from this private repo. This
+  // replaced a fine-grained PAT, which expired. See docs/auth.md.
+  MODULE_READER_APP_ID: z.string().regex(/^\d+$/, "MODULE_READER_APP_ID must be the numeric GitHub App ID"),
+  MODULE_READER_PRIVATE_KEY: z.string().includes("PRIVATE KEY", { message: "MODULE_READER_PRIVATE_KEY must be the app's PEM private key" }),
 
   TF_STATE_RG: z.string().min(1),
   TF_STATE_SA: z.string().min(1),

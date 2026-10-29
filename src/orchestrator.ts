@@ -117,9 +117,12 @@ export async function scaffoldService(
 
   // Lets this repo's own plan-apply.yml git-clone the shared storage/
   // keyvault modules out of launchpad-platform-infra — a different,
-  // private repo the ambient per-run GITHUB_TOKEN can't reach. Must exist
-  // before dispatchWorkflowAndGetRunId triggers terraform init below.
-  await setRepoSecret(octokit, owner, infraRepo, "PLATFORM_INFRA_READ_TOKEN", config.PLATFORM_INFRA_READ_TOKEN);
+  // private repo the ambient per-run GITHUB_TOKEN can't reach. The workflow
+  // mints a short-lived token from the launchpad-module-reader GitHub App
+  // with these. Must exist before dispatchWorkflowAndGetRunId triggers
+  // terraform init below.
+  await setRepoVariable(octokit, owner, infraRepo, "MODULE_READER_APP_ID", config.MODULE_READER_APP_ID);
+  await setRepoSecret(octokit, owner, infraRepo, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
 
   // Same reasoning as the source repo above — plan-apply.yml's OIDC login
   // needs this credential to exist before dispatchWorkflowAndGetRunId runs.
