@@ -10,7 +10,7 @@ import {
   waitForRepoReady,
   waitForWorkflowRun,
 } from "./github/templates.js";
-import { buildChartValues, buildInstanceMetadata, sourceRepoName } from "./gitops/renderer.js";
+import { buildChartValues, buildInstanceMetadata, infraRepoName, sourceRepoName } from "./gitops/renderer.js";
 import { commitInstanceToGitops } from "./gitops/commit.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { log } from "./util/log.js";
@@ -55,7 +55,7 @@ export async function scaffoldService(
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
   const sourceRepo = sourceRepoName(input.appName);
-  const infraRepo = `${input.appName}-infra`;
+  const infraRepo = infraRepoName(input.appName);
 
   // --- 1. Source repo: generate from template, write real descriptor.yaml ---
   log.info("scaffold_service: creating source repo", { appName: input.appName, sourceRepo });

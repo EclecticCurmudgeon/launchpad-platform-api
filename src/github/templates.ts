@@ -135,6 +135,81 @@ export async function putFileContents(
 }
 
 /**
+ * Reads a text file from a repo, or returns undefined if the repo or the
+ * file doesn't exist.
+ */
+export async function getFileText(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  path: string,
+): Promise<string | undefined> {
+  try {
+    const { data } = await octokit.repos.getContent({ owner, repo, path });
+    if (Array.isArray(data) || data.type !== "file") return undefined;
+    return Buffer.from(data.content, "base64").toString("utf-8");
+  } catch (err: any) {
+    if (err?.status === 404) return undefined;
+    throw err;
+  }
+}
+
+/** Lists the files directly under a directory; empty if it doesn't exist. */
+export async function listDirectoryFiles(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  path: string,
+): Promise<Array<{ path: string; sha: string }>> {
+  try {
+    const { data } = await octokit.repos.getContent({ owner, repo, path });
+    if (!Array.isArray(data)) return [];
+    return data.filter((e) => e.type === "file").map((e) => ({ path: e.path, sha: e.sha }));
+  } catch (err: any) {
+    if (err?.status === 404) return [];
+    throw err;
+  }
+}
+
+/** Deletes one file by path and blob sha (as returned by listDirectoryFiles). */
+export async function deleteFile(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  file: { path: string; sha: string },
+  message: string,
+): Promise<void> {
+  await octokit.repos.deleteFile({ owner, repo, path: file.path, sha: file.sha, message });
+  log.info("deleted file", { repo, path: file.path });
+}
+
+export async function repoExists(octokit: Octokit, owner: string, repo: string): Promise<boolean> {
+  try {
+    await octokit.repos.get({ owner, repo });
+    return true;
+  } catch (err: any) {
+    if (err?.status === 404) return false;
+    throw err;
+  }
+}
+
+/** Deletes a repo; returns false if it was already gone. Needs delete_repo scope. */
+export async function deleteRepoIfExists(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+): Promise<boolean> {
+  try {
+    await octokit.repos.delete({ owner, repo });
+    log.info("deleted repo", { repo });
+    return true;
+  } catch (err: any) {
+    if (err?.status === 404) return false;
+    throw err;
+  }
+}
+
+/**
  * Sets a repository (Actions) variable, creating it if it doesn't exist —
  * used to hand each generated repo the platform-specific values its
  * workflow needs (ACR name, tenant ID, Terraform state backend, ...)

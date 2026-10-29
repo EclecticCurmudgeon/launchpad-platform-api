@@ -39,6 +39,33 @@ for testing before wiring up an actual MCP-capable agent. See
 `local-dev.md` for a full worked example using the MCP Inspector, which is
 easier than hand-rolling the JSON-RPC framing yourself.
 
+## Decommissioning: `decommission_service`
+
+The reverse of `scaffold_service` (`src/decommission.ts`). Inputs: `appName`,
+`dryRun` (default `true`), `confirm` (must equal `appName` when `dryRun` is
+false). It discovers what exists, then runs, in order, skipping anything
+already gone:
+
+1. Delete `manifests/<app>/` from the GitOps repo. The ApplicationSet removes
+   the Application; its `resources-finalizer` prunes the workloads.
+2. Dispatch `<app>-infra`'s `plan-apply.yml` with `destroy=true` and wait
+   (Terraform destroys everything in the app's state, so `enabled_resources`
+   is passed empty).
+3. Delete the two federated credentials on `launchpad-app-workflows`, by
+   their deterministic names only.
+4. Delete `<app>-infra`, then `<app>-src`.
+
+The repo and credential of step 2 have to outlive it, hence the order.
+Safety: names starting `launchpad` are refused; a `<app>-src` without a
+matching `descriptor.yaml`, or an `<app>-infra` without `plan-apply.yml`,
+blocks the whole run (not made by `scaffold_service`); an infra repo whose
+workflow lacks the `destroy` input blocks it too, with instructions. Because
+every step is idempotent, a failed run is fixed by re-running.
+
+Deliberately left behind: ACR images (no ACR credentials here), the emptied
+`<app>.tfstate` blob (a re-scaffold of the same name reuses it), and the
+empty namespace (ArgoCD's `CreateNamespace` never deletes namespaces).
+
 ## Gotcha: repo creation from a template is asynchronous
 
 `POST /repos/{owner}/{repo}/generate` (what step 1 and step 5 call under

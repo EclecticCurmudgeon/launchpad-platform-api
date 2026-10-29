@@ -21,7 +21,7 @@ function getGraphCredential(config: Config): ClientSecretCredential {
 
 async function graphRequest<T>(
   config: Config,
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
 ): Promise<T> {
@@ -86,7 +86,7 @@ export async function ensureFederatedCredentialForRepo(
   },
 ): Promise<void> {
   const { ownerLogin, ownerId, repoName, repoId, branch } = params;
-  const name = sanitizeCredentialName(`gh-${ownerLogin}-${repoName}`);
+  const name = federatedCredentialName(ownerLogin, repoName);
   const subject = `repo:${ownerLogin}@${ownerId}/${repoName}@${repoId}:ref:refs/heads/${branch}`;
 
   const existing = await graphRequest<FederatedCredentialListResponse>(
@@ -139,6 +139,51 @@ const PROPAGATION_WAIT_MS = 60_000;
 async function waitForPropagation(repoName: string): Promise<void> {
   log.info("waiting for federated credential to propagate", { repoName, ms: PROPAGATION_WAIT_MS });
   await new Promise((resolve) => setTimeout(resolve, PROPAGATION_WAIT_MS));
+}
+
+/** The credential name ensureFederatedCredentialForRepo uses for a repo. */
+export function federatedCredentialName(ownerLogin: string, repoName: string): string {
+  return sanitizeCredentialName(`gh-${ownerLogin}-${repoName}`);
+}
+
+/** Whether the credential ensureFederatedCredentialForRepo would create for this repo exists. */
+export async function federatedCredentialExists(
+  config: Config,
+  ownerLogin: string,
+  repoName: string,
+): Promise<boolean> {
+  return (await findCredential(config, federatedCredentialName(ownerLogin, repoName))) !== undefined;
+}
+
+/**
+ * Removes the credential ensureFederatedCredentialForRepo created for this
+ * repo (matched by its deterministic name only, so credentials made any
+ * other way are never touched). Returns false if it was already gone.
+ */
+export async function deleteFederatedCredentialForRepo(
+  config: Config,
+  ownerLogin: string,
+  repoName: string,
+): Promise<boolean> {
+  const name = federatedCredentialName(ownerLogin, repoName);
+  const match = await findCredential(config, name);
+  if (!match) return false;
+  await graphRequest(
+    config,
+    "DELETE",
+    `/applications/${config.APP_WORKFLOWS_OBJECT_ID}/federatedIdentityCredentials/${match.id}`,
+  );
+  log.info("federated credential deleted", { repoName, name });
+  return true;
+}
+
+async function findCredential(config: Config, name: string) {
+  const existing = await graphRequest<FederatedCredentialListResponse>(
+    config,
+    "GET",
+    `/applications/${config.APP_WORKFLOWS_OBJECT_ID}/federatedIdentityCredentials`,
+  );
+  return existing.value.find((c) => c.name === name);
 }
 
 function sanitizeCredentialName(raw: string): string {

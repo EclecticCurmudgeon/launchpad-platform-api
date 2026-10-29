@@ -38,6 +38,11 @@ export function sourceRepoName(app: string): string {
   return `${app}-src`;
 }
 
+/** Name of an app's generated infra repo. */
+export function infraRepoName(app: string): string {
+  return `${app}-infra`;
+}
+
 /**
  * Merges an app's descriptor, its Terraform outputs, and the built image
  * tag into the shared chart's values.yaml shape. See

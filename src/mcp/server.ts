@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Config } from "../config.js";
 import { registerScaffoldServiceTool } from "./tools/scaffoldService.js";
 import { registerGetServiceStatusTool } from "./tools/getServiceStatus.js";
+import { registerDecommissionServiceTool } from "./tools/decommissionService.js";
 
 export function createLaunchpadMcpServer(config: Config): McpServer {
   const server = new McpServer({
@@ -11,6 +12,7 @@ export function createLaunchpadMcpServer(config: Config): McpServer {
 
   registerScaffoldServiceTool(server, config);
   registerGetServiceStatusTool(server, config);
+  registerDecommissionServiceTool(server, config);
 
   return server;
 }
