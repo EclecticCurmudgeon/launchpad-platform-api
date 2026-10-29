@@ -113,6 +113,7 @@ export async function ensureFederatedCredentialForRepo(
       payload,
     );
     log.info("federated credential updated", { repoName, name, subject });
+    await waitForPropagation(repoName);
     return;
   }
 
@@ -123,6 +124,21 @@ export async function ensureFederatedCredentialForRepo(
     payload,
   );
   log.info("federated credential created", { repoName, name, subject });
+  await waitForPropagation(repoName);
+}
+
+// Entra accepts a new or changed federated credential immediately, but a
+// token exchange against it can still fail with AADSTS700213 for a while
+// afterwards. Every caller triggers that repo's workflow (and so its first
+// OIDC login) within seconds, so without this wait the first build/apply
+// races propagation. Seen live: credential created, build login failed 15 s
+// later with the exact matching subject. Same idea as the time_sleep after
+// RBAC grants in the Terraform.
+const PROPAGATION_WAIT_MS = 60_000;
+
+async function waitForPropagation(repoName: string): Promise<void> {
+  log.info("waiting for federated credential to propagate", { repoName, ms: PROPAGATION_WAIT_MS });
+  await new Promise((resolve) => setTimeout(resolve, PROPAGATION_WAIT_MS));
 }
 
 function sanitizeCredentialName(raw: string): string {

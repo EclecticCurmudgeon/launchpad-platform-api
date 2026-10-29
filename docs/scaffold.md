@@ -124,6 +124,17 @@ failing repo's Settings → Secrets and variables → Actions to confirm the
 secret actually landed (an encryption/upload bug would fail silently from
 Terraform's point of view — it'd just see a missing/wrong credential).
 
+## Gotcha: a new federated credential isn't usable immediately
+
+Creating the credential succeeds at once, but a GitHub OIDC login against
+it can still fail with `AADSTS700213: No matching federated identity
+record found` for a short time, even when the presented subject matches
+the credential exactly. Seen live: credential created, `build-push.yml`'s
+login failed 15 seconds later. `ensureFederatedCredentialForRepo` therefore
+waits 60 s after creating or updating a credential, before anything
+triggers that repo's workflow. Adds about 2 minutes per scaffold (one wait
+for `-src`, one for `-infra`).
+
 ## Gotcha: libsodium-wrappers' ESM build is broken under plain Node
 
 If you see `ERR_MODULE_NOT_FOUND` for
