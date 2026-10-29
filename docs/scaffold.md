@@ -62,6 +62,13 @@ blocks the whole run (not made by `scaffold_service`); an infra repo whose
 workflow lacks the `destroy` input blocks it too, with instructions. Because
 every step is idempotent, a failed run is fixed by re-running.
 
+Verified 2026-10-29 on `inventory-service`: the destroy with empty
+`enabled_resources` removed the whole resource group and purged the vault
+(name reusable). The first run failed at step 3 with Graph's transient `409
+Directory_ConcurrencyViolation` (two credential deletes on one app within a
+second); `graphRequest` now retries that (and 429/503) with backoff, and the
+re-run finished only the remaining steps.
+
 Deliberately left behind: ACR images (no ACR credentials here), the emptied
 `<app>.tfstate` blob (a re-scaffold of the same name reuses it), and the
 empty namespace (ArgoCD's `CreateNamespace` never deletes namespaces).

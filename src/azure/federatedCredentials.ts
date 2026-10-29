@@ -35,14 +35,29 @@ async function graphRequest<T>(
     );
   }
 
-  const res = await fetch(`${GRAPH_BASE}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token.token}`,
-      "Content-Type": "application/json",
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  // Back-to-back writes to the same application object (e.g. deleting its
+  // two federated credentials one after another) can get a 409
+  // Directory_ConcurrencyViolation, which Graph documents as "wait briefly
+  // and retry"; 429/503 are its throttling responses. Seen live on the
+  // second of two consecutive deletes.
+  let res: Response;
+  for (let attempt = 1; ; attempt++) {
+    res = await fetch(`${GRAPH_BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token.token}`,
+        "Content-Type": "application/json",
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const transient =
+      res.status === 429 ||
+      res.status === 503 ||
+      (res.status === 409 && (await res.clone().text()).includes("Directory_ConcurrencyViolation"));
+    if (!transient || attempt === 5) break;
+    log.info("Microsoft Graph transient error, retrying", { method, path, status: res.status, attempt });
+    await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+  }
 
   if (!res.ok) {
     const text = await res.text().catch(() => "");
