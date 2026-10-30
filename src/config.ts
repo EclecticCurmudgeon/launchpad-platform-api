@@ -47,6 +47,11 @@ const envSchema = z.object({
   // replaced a fine-grained PAT, which expired. See docs/auth.md.
   MODULE_READER_APP_ID: z.string().regex(/^\d+$/, "MODULE_READER_APP_ID must be the numeric GitHub App ID"),
   MODULE_READER_PRIVATE_KEY: z.string().includes("PRIVATE KEY", { message: "MODULE_READER_PRIVATE_KEY must be the app's PEM private key" }),
+  // The launchpad-gitops-writer GitHub App (Contents: Read & write on
+  // launchpad-gitops only). Handed to every generated repo so its workflows
+  // can commit deployments (wf-create-environment, wf-build-and-deploy, ...).
+  GITOPS_WRITER_APP_ID: z.string().regex(/^\d+$/, "GITOPS_WRITER_APP_ID must be the numeric GitHub App ID"),
+  GITOPS_WRITER_PRIVATE_KEY: z.string().includes("PRIVATE KEY", { message: "GITOPS_WRITER_PRIVATE_KEY must be the app's PEM private key" }),
 
   TF_STATE_RG: z.string().min(1),
   TF_STATE_SA: z.string().min(1),

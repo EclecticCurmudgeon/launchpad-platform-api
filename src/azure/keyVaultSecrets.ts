@@ -12,6 +12,8 @@ const SECRET_NAME_TO_ENV_VAR: Record<string, string> = {
   "github-token": "GITHUB_TOKEN",
   "module-reader-app-id": "MODULE_READER_APP_ID",
   "module-reader-private-key": "MODULE_READER_PRIVATE_KEY",
+  "gitops-writer-app-id": "GITOPS_WRITER_APP_ID",
+  "gitops-writer-private-key": "GITOPS_WRITER_PRIVATE_KEY",
   "argocd-auth-token": "ARGOCD_AUTH_TOKEN",
 };
 

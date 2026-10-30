@@ -9,9 +9,9 @@ export function registerGetServiceStatusTool(server: McpServer, config: Config) 
     {
       title: "Get a Launchpad application's status",
       description:
-        "Reports what's committed for a bootstrapped application in the GitOps repo (its " +
-        "declared resources, namespace, and rendered chart values), plus live ArgoCD sync/health " +
-        "status when ArgoCD API access is configured.",
+        "Lists an application's environments as declared in the GitOps repo: for each, its URL, " +
+        "the exact image it runs, its Azure resource types and namespace, plus live ArgoCD " +
+        "sync/health when ArgoCD API access is configured.",
       inputSchema: {
         appName: z.string().describe("The application name passed to scaffold_service."),
       },

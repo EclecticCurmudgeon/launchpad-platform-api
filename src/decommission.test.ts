@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { planDecommission, type DecommissionFindings } from "./decommission.js";
 
 const full: DecommissionFindings = {
-  gitopsFiles: ["manifests/inventory-service/instance.yaml", "manifests/inventory-service/values.yaml"],
+  environments: ["ci", "qa"],
   sourceRepo: "scaffolded",
   infraRepo: "scaffolded",
   infraSupportsDestroy: true,
@@ -12,23 +12,23 @@ const full: DecommissionFindings = {
 };
 
 const order = (f: DecommissionFindings) =>
-  planDecommission("inventory-service", f).steps.map((s) => `${s.step}:${s.action}`);
+  planDecommission("orders-service", f).steps.map((s) => `${s.step}:${s.action}`);
 
-test("a fully scaffolded app runs every step, gitops first and repos last", () => {
-  const plan = planDecommission("inventory-service", full);
+test("a scaffolded app destroys every environment first, repos last", () => {
+  const plan = planDecommission("orders-service", full);
   assert.deepEqual(plan.blockers, []);
   assert.deepEqual(order(full), [
-    "remove-gitops-folder:run",
-    "terraform-destroy:run",
+    "destroy-environments:run",
     "delete-federated-credentials:run",
     "delete-infra-repo:run",
     "delete-source-repo:run",
   ]);
+  assert.match(plan.steps[0].detail, /ci, qa/);
 });
 
 test("nothing found means every step is skipped", () => {
   const none: DecommissionFindings = {
-    gitopsFiles: [],
+    environments: [],
     sourceRepo: "absent",
     infraRepo: "absent",
     infraSupportsDestroy: false,
@@ -36,14 +36,12 @@ test("nothing found means every step is skipped", () => {
     infraCredential: false,
   };
   assert.ok(order(none).every((s) => s.endsWith(":skip")));
-  assert.ok(planDecommission("inventory-service", none).leftovers.some((l) => l.includes("inventory-service-rg")));
 });
 
 test("a re-run after a partial teardown only runs what's left", () => {
-  const partial = { ...full, gitopsFiles: [], infraRepo: "absent" as const, infraCredential: false };
+  const partial = { ...full, environments: [], infraRepo: "absent" as const, infraCredential: false };
   assert.deepEqual(order(partial), [
-    "remove-gitops-folder:skip",
-    "terraform-destroy:skip",
+    "destroy-environments:skip",
     "delete-federated-credentials:run",
     "delete-infra-repo:skip",
     "delete-source-repo:run",
@@ -52,11 +50,11 @@ test("a re-run after a partial teardown only runs what's left", () => {
 
 test("repos not made by scaffold_service block the whole run", () => {
   assert.equal(planDecommission("x", { ...full, sourceRepo: "foreign" }).blockers.length, 1);
-  assert.equal(planDecommission("x", { ...full, infraRepo: "foreign" }).blockers.length, 1);
+  assert.equal(planDecommission("x", { ...full, infraRepo: "foreign" }).blockers.length >= 1, true);
 });
 
-test("an infra repo without the destroy input blocks the run", () => {
-  const blockers = planDecommission("orders-service", { ...full, infraSupportsDestroy: false }).blockers;
-  assert.equal(blockers.length, 1);
-  assert.match(blockers[0], /orders-service-infra.*destroy input/);
+test("environments left without an infra repo block the run with instructions", () => {
+  const b = planDecommission("orders-service", { ...full, infraRepo: "absent" }).blockers;
+  assert.equal(b.length, 1);
+  assert.match(b[0], /no orders-service-infra repo/);
 });

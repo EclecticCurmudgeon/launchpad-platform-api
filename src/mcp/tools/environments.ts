@@ -1,0 +1,96 @@
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Config } from "../../config.js";
+import { createEnvironment, destroyEnvironment, promote } from "../../environments.js";
+import { getJob, listJobs } from "../../jobs.js";
+import { jobStarted, json } from "./jobResponse.js";
+
+const appName = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/, "lowercase, starts with a letter, hyphens allowed")
+  .describe("The application name passed to scaffold_service.");
+const envName = (what: string) =>
+  z.string().regex(/^[a-z][a-z0-9]{1,7}$/, "2-8 lowercase letters/digits, starting with a letter").describe(what);
+
+export function registerEnvironmentTools(server: McpServer, config: Config) {
+  server.registerTool(
+    "create_environment",
+    {
+      title: "Create an environment of an app",
+      description:
+        "Creates (or reconciles) another environment of an app, e.g. qa or staging: its own " +
+        "namespace, Azure resource group, identity and resources (the app's declared types), " +
+        "deployed at https://<app>-<env>.launchpad.grot.io. The image is copied from another " +
+        "environment (imageFrom, default ci) so the same build is promoted, not rebuilt. " +
+        "Returns a job id; follow it with get_job.",
+      inputSchema: {
+        appName,
+        env: envName("Environment name, e.g. qa, staging."),
+        imageFrom: envName("Copy the image from this existing environment (default ci).").optional(),
+      },
+    },
+    async ({ appName, env, imageFrom }) =>
+      jobStarted(await createEnvironment(config, { app: appName, env, imageFrom }), `Creating ${appName}-${env}`),
+  );
+
+  server.registerTool(
+    "promote",
+    {
+      title: "Promote a build between environments",
+      description:
+        "Moves environment `to` onto the exact image environment `from` runs (build once, " +
+        "promote). Both environments must exist. Returns a job id; follow it with get_job.",
+      inputSchema: {
+        appName,
+        from: envName("Source environment, e.g. ci."),
+        to: envName("Target environment, e.g. qa."),
+      },
+    },
+    async ({ appName, from, to }) =>
+      jobStarted(await promote(config, { app: appName, from, to }), `Promoting ${appName} ${from} -> ${to}`),
+  );
+
+  server.registerTool(
+    "destroy_environment",
+    {
+      title: "Destroy an environment of an app",
+      description:
+        "Removes one environment: its deployment first, then its Azure resources (data in its " +
+        "storage/vault is deleted). Requires confirm set to exactly <app>-<env>. ci is the " +
+        "build target and also needs force=true; to remove the whole app use " +
+        "decommission_service. Returns a job id; follow it with get_job.",
+      inputSchema: {
+        appName,
+        env: envName("Environment to destroy."),
+        confirm: z.string().describe("Must equal <app>-<env> exactly."),
+        force: z.boolean().optional().describe("Required to destroy ci."),
+      },
+    },
+    async ({ appName, env, confirm, force }) =>
+      jobStarted(await destroyEnvironment(config, { app: appName, env, confirm, force }), `Destroying ${appName}-${env}`),
+  );
+
+  server.registerTool(
+    "get_job",
+    {
+      title: "Get a job's progress",
+      description:
+        "Status of a job started by scaffold_service, create_environment, promote, " +
+        "destroy_environment or decommission_service: running/succeeded/failed, its steps, the " +
+        "GitHub workflow runs it dispatched (with links), and its result or error. Without a " +
+        "jobId, lists recent jobs (optionally for one app). Jobs are kept in memory, so an API " +
+        "restart forgets them (the work itself continues; check get_service_status).",
+      inputSchema: {
+        jobId: z.string().optional().describe("The id a tool returned."),
+        appName: appName.optional(),
+      },
+    },
+    async ({ jobId, appName }) => {
+      if (jobId) {
+        const job = getJob(jobId);
+        return json(job ?? { jobId, found: false, message: "Unknown job (the API may have restarted); check get_service_status." });
+      }
+      return json(listJobs(appName).map((j) => ({ jobId: j.id, kind: j.kind, app: j.app, env: j.env, status: j.status, startedAt: j.startedAt })));
+    },
+  );
+}

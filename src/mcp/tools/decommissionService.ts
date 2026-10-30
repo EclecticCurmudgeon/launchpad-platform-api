@@ -9,11 +9,11 @@ export function registerDecommissionServiceTool(server: McpServer, config: Confi
     {
       title: "Decommission a Launchpad application",
       description:
-        "Tears down an application created by scaffold_service: removes its GitOps folder (ArgoCD " +
-        "then deletes the deployment), destroys its Azure resources via its infra repo's Terraform, " +
-        "deletes its federated credentials, and deletes its source and infra repos. Defaults to a " +
-        "dry run that only reports what exists and what would be deleted. Deleting requires " +
-        "dryRun=false AND confirm set to exactly the app name. Safe to re-run after a failure.",
+        "Tears down an application created by scaffold_service: destroys every environment " +
+        "(deployment, then Azure resources), deletes its federated credentials, and deletes its " +
+        "source and infra repos. Defaults to a dry run that only reports what exists and what " +
+        "would be deleted. Deleting requires dryRun=false AND confirm set to exactly the app " +
+        "name, and runs as a job (get_job). Safe to re-run after a failure.",
       inputSchema: {
         appName: z
           .string()

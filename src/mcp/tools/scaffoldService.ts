@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Config } from "../../config.js";
 import { scaffoldService } from "../../orchestrator.js";
 import { KNOWN_RESOURCES } from "../../types.js";
+import { jobStarted } from "./jobResponse.js";
 
 export function registerScaffoldServiceTool(server: McpServer, config: Config) {
   server.registerTool(
@@ -11,10 +12,11 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
       title: "Scaffold a new Launchpad application",
       description:
         "Bootstraps a brand-new application end to end: generates its source and infra repos " +
-        "from the Launchpad templates, builds and pushes its container image, provisions " +
-        "whichever Azure resources it declares (storage, keyvault), and wires the result into " +
-        "the GitOps repo so ArgoCD deploys it. This is the single entry point that replaces the " +
-        "three-team, months-long manual bootstrap process the platform exists to eliminate.",
+        "from the Launchpad templates, builds its container image, and creates its first " +
+        "environment, ci (its own Azure resource group, identity and the declared resources " +
+        "storage/keyvault), deployed at https://<app>-ci.launchpad.grot.io. Every later push to " +
+        "<app>-src redeploys ci. Returns a job id immediately; follow it with get_job " +
+        "(typically 8-12 minutes).",
       inputSchema: {
         appName: z
           .string()
@@ -33,10 +35,8 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
       },
     },
     async ({ appName, resources, port }) => {
-      const result = await scaffoldService(config, { appName, resources, port });
-      return {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-      };
+      const job = scaffoldService(config, { appName, resources, port });
+      return jobStarted(job, `Scaffolding ${appName}`);
     },
   );
 }

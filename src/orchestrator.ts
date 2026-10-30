@@ -1,330 +1,179 @@
+import yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import {
   createRepoFromTemplate,
-  dispatchWorkflowAndGetRunId,
-  downloadJsonArtifact,
   putFileContents,
   setRepoSecret,
   setRepoVariable,
   waitForRepoReady,
-  waitForWorkflowRun,
 } from "./github/templates.js";
-import { buildChartValues, buildInstanceMetadata, infraRepoName, sourceRepoName } from "./gitops/renderer.js";
-import { commitInstanceToGitops } from "./gitops/commit.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
+import { listEnvironments, runInfraWorkflow } from "./environments.js";
+import { startJob, type Job } from "./jobs.js";
+import { infraRepoName, instanceName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
-import type {
-  Descriptor,
-  KnownResource,
-  ScaffoldServiceInput,
-  ScaffoldServiceResult,
-  TerraformOutputs,
-} from "./types.js";
-import yaml from "js-yaml";
+import type { Descriptor, KnownResource, ScaffoldServiceInput } from "./types.js";
 
-const APP_NAME_RE = /^[a-z][a-z0-9-]*$/;
-
-export function validateAppName(appName: string): void {
-  if (!APP_NAME_RE.test(appName)) {
-    throw new Error(
-      `Invalid app name "${appName}": must be lowercase, start with a letter, and contain only letters, digits, and hyphens.`,
-    );
-  }
-}
+export { validateAppName };
 
 /**
- * The end-to-end bootstrap flow described across the plan's component map
- * and build order, points 1 through 6, as one orchestrated pass instead of
- * three uncoordinated teams: generate both repos from their templates,
- * configure them, build the image, provision the app's declared Azure
- * resources, render the chart values, and wire the result into
- * launchpad-gitops.
+ * scaffold_service (Phase 3): creates and configures the app's two repos,
+ * then dispatches `create-environment ci` in <app>-infra, which provisions
+ * the ci environment's Azure resources and commits its deployment
+ * (wf-create-environment.yml in launchpad-platform-infra). Returns a job at
+ * once; the work continues in the background (get_job).
+ *
+ * The first image builds on its own: committing descriptor.yaml is a push
+ * to <app>-src main, which runs wf-build-and-deploy. create-environment
+ * waits for that exact image (the descriptor commit) to appear in ACR.
  */
-export async function scaffoldService(
-  config: Config,
-  input: ScaffoldServiceInput,
-): Promise<ScaffoldServiceResult> {
+export function scaffoldService(config: Config, input: ScaffoldServiceInput): Job {
   validateAppName(input.appName);
-  const descriptor: Descriptor = {
-    app: input.appName,
-    resources: input.resources,
-    port: input.port ?? 8080,
-  };
+  const app = input.appName;
 
-  const octokit = createGithubClient(config);
-  const owner = config.GITHUB_OWNER;
-  const sourceRepo = sourceRepoName(input.appName);
-  const infraRepo = infraRepoName(input.appName);
+  return startJob({ kind: "scaffold_service", app, env: "ci" }, async (ctx) => {
+    const descriptor: Descriptor = { app, resources: input.resources, port: input.port ?? 8080 };
+    const octokit = createGithubClient(config);
+    const owner = config.GITHUB_OWNER;
+    const src = sourceRepoName(app);
+    const infra = infraRepoName(app);
 
-  // --- 1. Source repo: generate from template, write real descriptor.yaml ---
-  log.info("scaffold_service: creating source repo", { appName: input.appName, sourceRepo });
-  const source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, sourceRepo);
-  await waitForRepoReady(octokit, owner, sourceRepo, source.defaultBranch);
-
-  // Must happen before anything below triggers this repo's own workflow —
-  // build-push.yml's very first OIDC login attempt needs this credential
-  // to already exist. See azure/federatedCredentials.ts for why this can't
-  // be a single one-time credential set up ahead of time instead.
-  await ensureFederatedCredentialForRepo(config, {
-    ownerLogin: source.ownerLogin,
-    ownerId: source.ownerId,
-    repoName: sourceRepo,
-    repoId: source.repoId,
-    branch: source.defaultBranch,
-  });
-
-  await setRepoVariable(octokit, owner, sourceRepo, "ACR_NAME", config.ACR_NAME);
-  await setRepoVariable(octokit, owner, sourceRepo, "AZURE_CLIENT_ID", config.APP_AZURE_CLIENT_ID);
-  await setRepoVariable(octokit, owner, sourceRepo, "AZURE_TENANT_ID", config.AZURE_TENANT_ID);
-  await setRepoVariable(octokit, owner, sourceRepo, "AZURE_SUBSCRIPTION_ID", config.AZURE_SUBSCRIPTION_ID);
-
-  // This commit both fills in the real descriptor and, being a real push
-  // to main, is what triggers the source repo's build-push.yml.
-  const descriptorYaml = yaml.dump(descriptor, { noRefs: true });
-  const { commitSha: imageTag } = await putFileContents(
-    octokit,
-    owner,
-    sourceRepo,
-    "descriptor.yaml",
-    descriptorYaml,
-    `Bootstrap ${input.appName}: set descriptor (${descriptor.resources.join(", ") || "no resources"})`,
-    source.defaultBranch,
-  );
-
-  // --- 2. Wait for the image build the descriptor commit just triggered ---
-  log.info("scaffold_service: waiting for image build", { sourceRepo, imageTag });
-  const buildRunId = await waitForRunMatchingCommit(
-    octokit,
-    owner,
-    sourceRepo,
-    "build-push.yml",
-    imageTag,
-  );
-  const buildConclusion = await waitForWorkflowRun(octokit, owner, sourceRepo, buildRunId, {
-    timeoutMs: 10 * 60_000,
-  });
-  if (buildConclusion !== "success") {
-    throw new Error(
-      `Image build for ${input.appName} did not succeed (conclusion: ${buildConclusion}). See run ${buildRunId} in ${owner}/${sourceRepo}.`,
-    );
-  }
-
-  // --- 3. Infra repo: generate from template, configure, apply ---
-  log.info("scaffold_service: creating infra repo", { appName: input.appName, infraRepo });
-  const infra = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infraRepo);
-  await waitForRepoReady(octokit, owner, infraRepo, infra.defaultBranch);
-
-  // Lets this repo's own plan-apply.yml git-clone the shared storage/
-  // keyvault modules out of launchpad-platform-infra — a different,
-  // private repo the ambient per-run GITHUB_TOKEN can't reach. The workflow
-  // mints a short-lived token from the launchpad-module-reader GitHub App
-  // with these. Must exist before dispatchWorkflowAndGetRunId triggers
-  // terraform init below.
-  await setRepoVariable(octokit, owner, infraRepo, "MODULE_READER_APP_ID", config.MODULE_READER_APP_ID);
-  await setRepoSecret(octokit, owner, infraRepo, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
-
-  // Same reasoning as the source repo above — plan-apply.yml's OIDC login
-  // needs this credential to exist before dispatchWorkflowAndGetRunId runs.
-  await ensureFederatedCredentialForRepo(config, {
-    ownerLogin: infra.ownerLogin,
-    ownerId: infra.ownerId,
-    repoName: infraRepo,
-    repoId: infra.repoId,
-    branch: infra.defaultBranch,
-  });
-
-  await setRepoVariable(octokit, owner, infraRepo, "AZURE_CLIENT_ID", config.APP_AZURE_CLIENT_ID);
-  await setRepoVariable(octokit, owner, infraRepo, "AZURE_TENANT_ID", config.AZURE_TENANT_ID);
-  await setRepoVariable(octokit, owner, infraRepo, "AZURE_SUBSCRIPTION_ID", config.AZURE_SUBSCRIPTION_ID);
-  await setRepoVariable(octokit, owner, infraRepo, "TF_STATE_RG", config.TF_STATE_RG);
-  await setRepoVariable(octokit, owner, infraRepo, "TF_STATE_SA", config.TF_STATE_SA);
-  await setRepoVariable(octokit, owner, infraRepo, "TF_STATE_CONTAINER", config.TF_STATE_CONTAINER);
-
-  log.info("scaffold_service: dispatching terraform apply", { infraRepo });
-  const applyRunId = await dispatchWorkflowAndGetRunId(
-    octokit,
-    owner,
-    infraRepo,
-    "plan-apply.yml",
-    infra.defaultBranch,
-    {
-      app_name: input.appName,
-      enabled_resources: descriptor.resources.join(","),
-      aks_oidc_issuer_url: config.AKS_OIDC_ISSUER_URL,
-      location: "eastus",
-      apply: "true",
-    },
-  );
-  const applyConclusion = await waitForWorkflowRun(octokit, owner, infraRepo, applyRunId, {
-    timeoutMs: 15 * 60_000,
-  });
-  if (applyConclusion !== "success") {
-    throw new Error(
-      `Terraform apply for ${input.appName} did not succeed (conclusion: ${applyConclusion}). See run ${applyRunId} in ${owner}/${infraRepo}.`,
-    );
-  }
-
-  // --- 4. Pull Terraform outputs back out of the completed run ---
-  const tfOutputsRaw = await downloadJsonArtifact<
-    Record<string, { value: unknown }>
-  >(octokit, owner, infraRepo, applyRunId, "tf-outputs");
-  const tfOutputs = flattenTerraformOutputs(tfOutputsRaw);
-
-  // --- 5. Render chart values + instance metadata, commit to GitOps repo ---
-  log.info("scaffold_service: rendering values and committing to gitops", { appName: input.appName });
-  const values = buildChartValues(
-    descriptor,
-    tfOutputs,
-    imageTag,
-    config.ACR_LOGIN_SERVER,
-    config.AZURE_TENANT_ID,
-  );
-  const instance = buildInstanceMetadata(descriptor, tfOutputs.namespace);
-  const { commitUrl } = await commitInstanceToGitops(octokit, config, input.appName, values, instance);
-
-  const result: ScaffoldServiceResult = {
-    appName: input.appName,
-    sourceRepoUrl: source.htmlUrl,
-    infraRepoUrl: infra.htmlUrl,
-    imageTag,
-    namespace: tfOutputs.namespace,
-    resourcesProvisioned: descriptor.resources,
-    gitopsCommitUrl: commitUrl,
-    summary:
-      `Bootstrapped ${input.appName}: source and infra repos created, image built (${imageTag}), ` +
-      `${descriptor.resources.length ? descriptor.resources.join(" + ") : "no"} Azure resource(s) provisioned, ` +
-      `and deployment manifests committed to launchpad-gitops. ArgoCD's ApplicationSet will deploy it on its next reconcile.`,
-  };
-
-  log.info("scaffold_service: complete", result as unknown as Record<string, unknown>);
-  return result;
-}
-
-/** launchpad-app-infra-template's terraform output -json produces
- *  { "name": { "value": ... }, ... } — flatten to a plain object matching
- *  the TerraformOutputs interface. */
-function flattenTerraformOutputs(
-  raw: Record<string, { value: unknown }>,
-): TerraformOutputs {
-  const get = (key: string): unknown => raw[key]?.value ?? null;
-  return {
-    resource_group_name: String(get("resource_group_name") ?? ""),
-    namespace: String(get("namespace") ?? ""),
-    identity_client_id: String(get("identity_client_id") ?? ""),
-    identity_principal_id: String(get("identity_principal_id") ?? ""),
-    storage_account_name: (get("storage_account_name") as string | null) ?? null,
-    storage_primary_blob_endpoint: (get("storage_primary_blob_endpoint") as string | null) ?? null,
-    keyvault_name: (get("keyvault_name") as string | null) ?? null,
-    keyvault_uri: (get("keyvault_uri") as string | null) ?? null,
-  };
-}
-
-async function waitForRunMatchingCommit(
-  octokit: ReturnType<typeof createGithubClient>,
-  owner: string,
-  repo: string,
-  workflowFile: string,
-  headSha: string,
-): Promise<number> {
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    try {
-      const { data } = await octokit.actions.listWorkflowRuns({
-        owner,
-        repo,
-        workflow_id: workflowFile,
-        head_sha: headSha,
-        per_page: 5,
-      });
-      if (data.workflow_runs[0]) return data.workflow_runs[0].id;
-    } catch (err: any) {
-      // Same Actions-indexing lag as dispatchWorkflowAndGetRunId (see
-      // templates.ts) — a 404 here right after repo creation just means
-      // "not recognized yet," not "will never exist." Keep polling.
-      if (err?.status !== 404) throw err;
+    // --- 1. Source repo ---
+    ctx.step(`creating ${src} from ${config.SOURCE_TEMPLATE_REPO}`);
+    const source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, src);
+    await waitForRepoReady(octokit, owner, src, source.defaultBranch);
+    // Before anything triggers the repo's workflow: its first Azure login
+    // needs this credential (and ensureFederatedCredentialForRepo waits for
+    // it to propagate).
+    await ensureFederatedCredentialForRepo(config, {
+      ownerLogin: source.ownerLogin,
+      ownerId: source.ownerId,
+      repoName: src,
+      repoId: source.repoId,
+      branch: source.defaultBranch,
+    });
+    for (const [name, value] of Object.entries({
+      APP_NAME: app,
+      ACR_NAME: config.ACR_NAME,
+      AZURE_CLIENT_ID: config.APP_AZURE_CLIENT_ID,
+      AZURE_TENANT_ID: config.AZURE_TENANT_ID,
+      AZURE_SUBSCRIPTION_ID: config.AZURE_SUBSCRIPTION_ID,
+      GITOPS_WRITER_APP_ID: config.GITOPS_WRITER_APP_ID,
+    })) {
+      await setRepoVariable(octokit, owner, src, name, value);
     }
-    await new Promise((r) => setTimeout(r, 3000));
-  }
-  throw new Error(
-    `Timed out waiting for ${workflowFile} to start for commit ${headSha} in ${owner}/${repo}.`,
-  );
+    await setRepoSecret(octokit, owner, src, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
+
+    // This commit fills in the real descriptor and, being a push to main,
+    // starts the first build. Its SHA is the image tag ci deploys.
+    const { commitSha: imageTag } = await putFileContents(
+      octokit,
+      owner,
+      src,
+      "descriptor.yaml",
+      yaml.dump(descriptor, { noRefs: true }),
+      `Bootstrap ${app}: set descriptor (${descriptor.resources.join(", ") || "no resources"})`,
+      source.defaultBranch,
+    );
+    ctx.step(`descriptor committed; first build of ${src}:${imageTag} started`);
+
+    // --- 2. Infra repo ---
+    ctx.step(`creating ${infra} from ${config.INFRA_TEMPLATE_REPO}`);
+    const infraRepo = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infra);
+    await waitForRepoReady(octokit, owner, infra, infraRepo.defaultBranch);
+    for (const [name, value] of Object.entries({
+      APP_NAME: app,
+      ACR_NAME: config.ACR_NAME,
+      AZURE_CLIENT_ID: config.APP_AZURE_CLIENT_ID,
+      AZURE_TENANT_ID: config.AZURE_TENANT_ID,
+      AZURE_SUBSCRIPTION_ID: config.AZURE_SUBSCRIPTION_ID,
+      AKS_OIDC_ISSUER_URL: config.AKS_OIDC_ISSUER_URL,
+      TF_STATE_RG: config.TF_STATE_RG,
+      TF_STATE_SA: config.TF_STATE_SA,
+      TF_STATE_CONTAINER: config.TF_STATE_CONTAINER,
+      MODULE_READER_APP_ID: config.MODULE_READER_APP_ID,
+      GITOPS_WRITER_APP_ID: config.GITOPS_WRITER_APP_ID,
+    })) {
+      await setRepoVariable(octokit, owner, infra, name, value);
+    }
+    await setRepoSecret(octokit, owner, infra, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
+    await setRepoSecret(octokit, owner, infra, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
+    await ensureFederatedCredentialForRepo(config, {
+      ownerLogin: infraRepo.ownerLogin,
+      ownerId: infraRepo.ownerId,
+      repoName: infra,
+      repoId: infraRepo.repoId,
+      branch: infraRepo.defaultBranch,
+    });
+
+    // --- 3. The ci environment ---
+    await runInfraWorkflow(config, ctx, app, "create-environment.yml", {
+      env: "ci",
+      resources: descriptor.resources.join(","),
+      port: String(descriptor.port),
+      image_tag: imageTag,
+      image_from: "",
+    });
+
+    return {
+      appName: app,
+      sourceRepoUrl: source.htmlUrl,
+      infraRepoUrl: infraRepo.htmlUrl,
+      imageTag,
+      environments: { ci: `https://${instanceName(app, "ci")}.launchpad.grot.io` },
+      resourcesProvisioned: descriptor.resources,
+      summary:
+        `Bootstrapped ${app}: source and infra repos created, image ${imageTag} built, ` +
+        `ci environment provisioned (${descriptor.resources.join(" + ") || "no Azure resources"}) and deployed. ` +
+        `Every push to ${src} main now redeploys ci; use create_environment and promote for more.`,
+    };
+  });
 }
 
-/** Only what get_service_status needs to read; separate from the write
- *  path above so it stays a cheap, side-effect-free lookup. */
+/** What's declared in launchpad-gitops for each of the app's environments,
+ *  plus live ArgoCD sync/health per environment when configured. */
 export async function getServiceStatus(config: Config, appName: string) {
   validateAppName(appName);
-  const octokit = createGithubClient(config);
-  const owner = config.GITHUB_OWNER;
-
-  const [instanceRes, valuesRes] = await Promise.allSettled([
-    octokit.repos.getContent({
-      owner,
-      repo: config.GITOPS_REPO,
-      path: `manifests/${appName}/instance.yaml`,
-    }),
-    octokit.repos.getContent({
-      owner,
-      repo: config.GITOPS_REPO,
-      path: `manifests/${appName}/values.yaml`,
-    }),
-  ]);
-
-  if (instanceRes.status === "rejected" || valuesRes.status === "rejected") {
+  const environments = await listEnvironments(config, appName);
+  if (environments.length === 0) {
     return {
       appName,
       found: false as const,
-      message: `No instance metadata found for "${appName}" in ${config.GITOPS_REPO} — it may not have been bootstrapped yet.`,
+      message: `No environments found for "${appName}" in ${config.GITOPS_REPO}/manifests/${appName}/.`,
     };
   }
 
-  const instanceContent = decodeContent(instanceRes.value.data);
-  const valuesContent = decodeContent(valuesRes.value.data);
-  const instance = yaml.load(instanceContent) as Record<string, unknown>;
-  const values = yaml.load(valuesContent) as Record<string, unknown>;
-
-  let liveStatus: { syncStatus: string; healthStatus: string } | null = null;
-  if (config.argocd) {
-    liveStatus = await fetchArgoCdStatus(config.argocd, appName).catch((err) => {
-      log.warn("failed to fetch live ArgoCD status, returning desired state only", {
-        appName,
-        error: err instanceof Error ? err.message : String(err),
+  const withLive = await Promise.all(
+    environments.map(async (e) => {
+      if (!config.argocd) return e;
+      const live = await fetchArgoCdStatus(config.argocd, instanceName(appName, e.env)).catch((err) => {
+        log.warn("failed to fetch live ArgoCD status", { appName, env: e.env, error: String(err) });
+        return null;
       });
-      return null;
-    });
-  }
+      return { ...e, live };
+    }),
+  );
 
   return {
     appName,
     found: true as const,
-    desiredState: { instance, values },
-    liveStatus,
+    environments: withLive,
     liveStatusNote: config.argocd
       ? undefined
-      : "ARGOCD_SERVER_URL/ARGOCD_AUTH_TOKEN not configured — reporting desired (committed) state only, not live sync/health status.",
+      : "ARGOCD_SERVER_URL/ARGOCD_AUTH_TOKEN not configured: reporting declared (committed) state only, not live sync/health.",
   };
-}
-
-function decodeContent(data: unknown): string {
-  const d = data as { content?: string; encoding?: string };
-  if (!d.content) throw new Error("Expected file content, got a directory listing");
-  return Buffer.from(d.content, (d.encoding as BufferEncoding) ?? "base64").toString("utf-8");
 }
 
 async function fetchArgoCdStatus(
   argocd: { serverUrl: string; authToken: string },
-  appName: string,
+  application: string,
 ): Promise<{ syncStatus: string; healthStatus: string }> {
-  const res = await fetch(`${argocd.serverUrl}/api/v1/applications/${appName}`, {
+  const res = await fetch(`${argocd.serverUrl}/api/v1/applications/${application}`, {
     headers: { Authorization: `Bearer ${argocd.authToken}` },
   });
-  if (!res.ok) {
-    throw new Error(`ArgoCD API returned ${res.status} for application ${appName}`);
-  }
-  const data = (await res.json()) as {
-    status?: { sync?: { status?: string }; health?: { status?: string } };
-  };
+  if (!res.ok) throw new Error(`ArgoCD API returned ${res.status} for application ${application}`);
+  const data = (await res.json()) as { status?: { sync?: { status?: string }; health?: { status?: string } } };
   return {
     syncStatus: data.status?.sync?.status ?? "Unknown",
     healthStatus: data.status?.health?.status ?? "Unknown",

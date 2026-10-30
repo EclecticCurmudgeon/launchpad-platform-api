@@ -1,43 +1,37 @@
 import yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
-import {
-  deleteFile,
-  deleteRepoIfExists,
-  dispatchWorkflowAndGetRunId,
-  getFileText,
-  listDirectoryFiles,
-  repoExists,
-  waitForWorkflowRun,
-} from "./github/templates.js";
+import { deleteRepoIfExists, getFileText, repoExists } from "./github/templates.js";
 import {
   deleteFederatedCredentialForRepo,
   federatedCredentialExists,
 } from "./azure/federatedCredentials.js";
-import { infraRepoName, sourceRepoName } from "./gitops/renderer.js";
+import { destroyEnvironmentSteps, infraHasEnvironmentWorkflows, listEnvironments } from "./environments.js";
+import { startJob, type Job } from "./jobs.js";
+import { infraRepoName, sourceRepoName } from "./naming.js";
 import { log } from "./util/log.js";
 
 // The reverse of scaffold_service. Every step is idempotent (it skips what
-// is already gone), so unlike scaffold_service a failed run can simply be
-// re-run. Order matters: the Terraform destroy runs inside <app>-infra using
-// its federated credential, so the repo and credential must outlive it.
+// is already gone), so a failed run can simply be re-run. Order matters:
+// each environment's destroy runs inside <app>-infra using its federated
+// credential, so the repo and credential must outlive them.
 
 export type RepoState = "absent" | "scaffolded" | "foreign";
 
 /** What exists for an app, as found by discover(). */
 export interface DecommissionFindings {
-  gitopsFiles: string[];
+  /** Environments declared in launchpad-gitops/manifests/<app>/<env>/. */
+  environments: string[];
   sourceRepo: RepoState;
   infraRepo: RepoState;
-  /** Whether <app>-infra's plan-apply.yml has the `destroy` input. */
+  /** Whether <app>-infra has the environment workflows (destroy-environment.yml). */
   infraSupportsDestroy: boolean;
   sourceCredential: boolean;
   infraCredential: boolean;
 }
 
 export type StepName =
-  | "remove-gitops-folder"
-  | "terraform-destroy"
+  | "destroy-environments"
   | "delete-federated-credentials"
   | "delete-infra-repo"
   | "delete-source-repo";
@@ -66,23 +60,20 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
     blockers.push(`${src} exists but has no descriptor.yaml for "${app}", so it wasn't made by scaffold_service; refusing to delete it.`);
   }
   if (f.infraRepo === "foreign") {
-    blockers.push(`${infra} exists but has no plan-apply.yml, so it wasn't made by scaffold_service; refusing to delete it.`);
+    blockers.push(`${infra} exists but has no environment workflows, so it wasn't made by scaffold_service; refusing to delete it.`);
   }
-  if (f.infraRepo === "scaffolded" && !f.infraSupportsDestroy) {
+  if (f.environments.length > 0 && f.infraRepo !== "scaffolded") {
     blockers.push(
-      `${infra}'s .github/workflows/plan-apply.yml predates the destroy input. Copy the current one from ` +
-        `launchpad-app-infra-template into ${infra}, push it, and re-run.`,
+      `${app} still has environments (${f.environments.join(", ")}) but no ${infra} repo to destroy them from; ` +
+        `remove manifests/${app}/ from the GitOps repo and the resource groups by hand.`,
     );
   }
 
   const creds = [f.sourceCredential && src, f.infraCredential && infra].filter(Boolean);
   const steps: PlannedStep[] = [
-    f.gitopsFiles.length
-      ? { step: "remove-gitops-folder", action: "run", detail: `delete ${f.gitopsFiles.join(", ")}` }
-      : { step: "remove-gitops-folder", action: "skip", detail: `no manifests/${app}/ in the GitOps repo` },
-    f.infraRepo === "scaffolded"
-      ? { step: "terraform-destroy", action: "run", detail: `plan-apply.yml destroy=true in ${infra}` }
-      : { step: "terraform-destroy", action: "skip", detail: `no ${infra} repo to run Terraform from` },
+    f.environments.length && f.infraRepo === "scaffolded"
+      ? { step: "destroy-environments", action: "run", detail: `destroy-environment for ${f.environments.join(", ")}` }
+      : { step: "destroy-environments", action: "skip", detail: "no environments" },
     creds.length
       ? { step: "delete-federated-credentials", action: "run", detail: `credentials for ${creds.join(", ")}` }
       : { step: "delete-federated-credentials", action: "skip", detail: "none found" },
@@ -96,11 +87,11 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
 
   const leftovers = [
     `ACR images ${src}:* (platform-api has no ACR credentials; harmless, a re-scaffold adds new tags)`,
-    `Terraform state blob ${app}.tfstate (emptied by the destroy; a re-scaffold of the same name reuses it)`,
-    `Kubernetes namespace ${app} (ArgoCD's CreateNamespace never deletes it; it is empty)`,
+    `Terraform state blobs ${app}/<env>.tfstate (emptied by each destroy; a re-scaffold of the same name reuses them)`,
+    `Kubernetes namespaces ${app}-<env> (ArgoCD's CreateNamespace never deletes them; they are empty)`,
   ];
   if (f.infraRepo === "absent") {
-    leftovers.push(`Resource group ${app}-rg, if it still exists: there was no ${infra} repo to destroy it from`);
+    leftovers.push(`Resource groups ${app}-<env>-rg, if any still exist: there was no ${infra} repo to destroy them from`);
   }
 
   return { steps, blockers, leftovers };
@@ -112,9 +103,7 @@ async function discover(config: Config, app: string): Promise<DecommissionFindin
   const src = sourceRepoName(app);
   const infra = infraRepoName(app);
 
-  const gitopsFiles = (await listDirectoryFiles(octokit, owner, config.GITOPS_REPO, `manifests/${app}`)).map(
-    (f) => f.path,
-  );
+  const environments = (await listEnvironments(config, app)).map((e) => e.env);
 
   let sourceRepo: RepoState = "absent";
   if (await repoExists(octokit, owner, src)) {
@@ -126,18 +115,12 @@ async function discover(config: Config, app: string): Promise<DecommissionFindin
   let infraRepo: RepoState = "absent";
   let infraSupportsDestroy = false;
   if (await repoExists(octokit, owner, infra)) {
-    const workflow = await getFileText(octokit, owner, infra, ".github/workflows/plan-apply.yml");
-    infraRepo = workflow ? "scaffolded" : "foreign";
-    if (workflow) {
-      const parsed = yaml.load(workflow) as Record<string, any>;
-      // YAML 1.1 parsers read a bare `on:` key as boolean true; js-yaml 4 keeps "on".
-      const on = parsed?.on ?? parsed?.true;
-      infraSupportsDestroy = Boolean(on?.workflow_dispatch?.inputs?.destroy);
-    }
+    infraSupportsDestroy = await infraHasEnvironmentWorkflows(config, app);
+    infraRepo = infraSupportsDestroy ? "scaffolded" : "foreign";
   }
 
   return {
-    gitopsFiles,
+    environments,
     sourceRepo,
     infraRepo,
     infraSupportsDestroy,
@@ -153,6 +136,8 @@ export interface DecommissionResult {
   steps: Array<PlannedStep & { status: "done" | "skipped" | "would run" }>;
   leftovers: string[];
   summary: string;
+  /** Set when the real (non-dry) run was started as a job. */
+  jobId?: string;
 }
 
 export async function decommissionService(
@@ -190,6 +175,27 @@ export async function decommissionService(
     throw new Error(`To actually delete ${app}, pass confirm="${app}" (exactly the app name) along with dryRun=false.`);
   }
 
+  // The real teardown can take a while (one Terraform destroy per
+  // environment), so it runs as a job (get_job).
+  const job = startJob({ kind: "decommission_service", app }, (ctx) => runDecommission(config, app, plan, findings, ctx));
+  return {
+    appName: app,
+    dryRun: false,
+    findings,
+    steps: plan.steps.map((s) => ({ ...s, status: s.action === "run" ? "would run" : "skipped" })),
+    leftovers: plan.leftovers,
+    summary: `Decommission of ${app} started as job ${job.id}; follow it with get_job.`,
+    jobId: job.id,
+  };
+}
+
+async function runDecommission(
+  config: Config,
+  app: string,
+  plan: DecommissionPlan,
+  findings: DecommissionFindings,
+  ctx: Parameters<Parameters<typeof startJob>[1]>[0],
+): Promise<DecommissionResult> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
   const src = sourceRepoName(app);
@@ -201,32 +207,17 @@ export async function decommissionService(
       done.push({ ...step, status: "skipped" });
       continue;
     }
-    log.info(`decommission_service: ${step.step}`, { app });
+    ctx.step(step.step);
     try {
       switch (step.step) {
-        case "remove-gitops-folder":
-          // The ApplicationSet then deletes the Application, and its
-          // resources-finalizer prunes the app's workloads.
-          for (const file of await listDirectoryFiles(octokit, owner, config.GITOPS_REPO, `manifests/${app}`)) {
-            await deleteFile(octokit, owner, config.GITOPS_REPO, file, `Decommission ${app}: remove ${file.path}`);
+        case "destroy-environments":
+          // One at a time: each removes its deployment, then its Azure
+          // resources, from inside <app>-infra.
+          for (const env of findings.environments) {
+            ctx.step(`destroying ${app}-${env}`);
+            await destroyEnvironmentSteps(config, ctx, app, env);
           }
           break;
-        case "terraform-destroy": {
-          const runId = await dispatchWorkflowAndGetRunId(octokit, owner, infra, "plan-apply.yml", "main", {
-            app_name: app,
-            enabled_resources: "",
-            aks_oidc_issuer_url: config.AKS_OIDC_ISSUER_URL,
-            location: "eastus",
-            apply: "false",
-            destroy: "true",
-          });
-          // Key Vault deletion + purge can be slow.
-          const conclusion = await waitForWorkflowRun(octokit, owner, infra, runId, { timeoutMs: 25 * 60_000 });
-          if (conclusion !== "success") {
-            throw new Error(`Terraform destroy did not succeed (conclusion: ${conclusion}). See run ${runId} in ${owner}/${infra}.`);
-          }
-          break;
-        }
         case "delete-federated-credentials":
           await deleteFederatedCredentialForRepo(config, owner, src);
           await deleteFederatedCredentialForRepo(config, owner, infra);
@@ -248,7 +239,8 @@ export async function decommissionService(
     done.push({ ...step, status: "done" });
   }
 
-  const result: DecommissionResult = {
+  log.info("decommission_service: complete", { app, steps: done.map((s) => `${s.step}:${s.status}`) });
+  return {
     appName: app,
     dryRun: false,
     findings,
@@ -256,6 +248,4 @@ export async function decommissionService(
     leftovers: plan.leftovers,
     summary: `Decommissioned ${app}: ${done.filter((s) => s.status === "done").map((s) => s.step).join(", ")}.`,
   };
-  log.info("decommission_service: complete", { app, steps: done.map((s) => `${s.step}:${s.status}`) });
-  return result;
 }
