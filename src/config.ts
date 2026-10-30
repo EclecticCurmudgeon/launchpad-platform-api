@@ -33,7 +33,11 @@ const envSchema = z.object({
   //     credentials on the app above via Microsoft Graph (see
   //     src/azure/federatedCredentials.ts and docs/auth.md) ---
   ORCHESTRATOR_AZURE_CLIENT_ID: z.string().uuid(),
-  ORCHESTRATOR_AZURE_CLIENT_SECRET: z.string().min(1),
+  // Only needed outside AKS. In AKS the pod authenticates as the
+  // orchestrator app through workload identity (AZURE_FEDERATED_TOKEN_FILE,
+  // injected by the workload identity webhook), so there is no secret.
+  ORCHESTRATOR_AZURE_CLIENT_SECRET: z.string().optional().or(z.literal("")),
+  AZURE_FEDERATED_TOKEN_FILE: z.string().optional(),
   APP_WORKFLOWS_OBJECT_ID: z.string().uuid(),
   // The launchpad-module-reader GitHub App (Contents: Read on
   // launchpad-platform-infra only). Its id and private key are handed to
@@ -78,6 +82,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
 
   const data = parsed.data;
+  if (!data.ORCHESTRATOR_AZURE_CLIENT_SECRET && !data.AZURE_FEDERATED_TOKEN_FILE) {
+    throw new Error(
+      "Invalid/missing environment configuration:\n  - ORCHESTRATOR_AZURE_CLIENT_SECRET: required unless running " +
+        "with AKS workload identity (AZURE_FEDERATED_TOKEN_FILE)\n\nSee .env.example for the full list of required variables.",
+    );
+  }
   const argocd =
     data.ARGOCD_SERVER_URL && data.ARGOCD_AUTH_TOKEN
       ? { serverUrl: data.ARGOCD_SERVER_URL, authToken: data.ARGOCD_AUTH_TOKEN }

@@ -1,4 +1,4 @@
-import { ClientSecretCredential } from "@azure/identity";
+import { ClientSecretCredential, WorkloadIdentityCredential, type TokenCredential } from "@azure/identity";
 import type { Config } from "../config.js";
 import { log } from "../util/log.js";
 
@@ -6,15 +6,24 @@ const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const AZURE_AD_TOKEN_EXCHANGE_AUDIENCE = "api://AzureADTokenExchange";
 
-let cachedCredential: ClientSecretCredential | undefined;
+let cachedCredential: TokenCredential | undefined;
 
-function getGraphCredential(config: Config): ClientSecretCredential {
+// In AKS: workload identity (the pod's ServiceAccount is federated to the
+// orchestrator app; cluster/platform-api.tf), so no secret exists. Outside
+// AKS (local dev): the orchestrator's client secret from .env or Key Vault.
+function getGraphCredential(config: Config): TokenCredential {
   if (!cachedCredential) {
-    cachedCredential = new ClientSecretCredential(
-      config.AZURE_TENANT_ID,
-      config.ORCHESTRATOR_AZURE_CLIENT_ID,
-      config.ORCHESTRATOR_AZURE_CLIENT_SECRET,
-    );
+    cachedCredential = config.AZURE_FEDERATED_TOKEN_FILE
+      ? new WorkloadIdentityCredential({
+          tenantId: config.AZURE_TENANT_ID,
+          clientId: config.ORCHESTRATOR_AZURE_CLIENT_ID,
+          tokenFilePath: config.AZURE_FEDERATED_TOKEN_FILE,
+        })
+      : new ClientSecretCredential(
+          config.AZURE_TENANT_ID,
+          config.ORCHESTRATOR_AZURE_CLIENT_ID,
+          config.ORCHESTRATOR_AZURE_CLIENT_SECRET as string,
+        );
   }
   return cachedCredential;
 }

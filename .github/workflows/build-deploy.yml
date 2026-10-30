@@ -1,0 +1,91 @@
+# ---------------------------------------------------------------------------
+# build-deploy.yml
+#
+# On every push to main: test, build the image in ACR, then point
+# launchpad-gitops/platform/platform-api at the new tag. ArgoCD (Application
+# "platform-api", launchpad-platform-infra/cluster/platform-api.tf) deploys it.
+#
+# Repository variables: AZURE_CLIENT_ID (launchpad-app-workflows),
+#   AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, ACR_NAME, GITOPS_WRITER_APP_ID
+# Repository secret:    GITOPS_WRITER_PRIVATE_KEY (launchpad-gitops-writer app)
+# The Azure login's federated credential is Terraform-managed
+# (app_workflows_platform_api_repo in platform-api.tf).
+# ---------------------------------------------------------------------------
+
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: build-deploy
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  IMAGE: launchpad-platform-api
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push via ACR Tasks
+        run: az acr build --registry "${{ vars.ACR_NAME }}" --image "${IMAGE}:${{ github.sha }}" .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint gitops write token
+        id: gitops-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.GITOPS_WRITER_APP_ID }}
+          private-key: ${{ secrets.GITOPS_WRITER_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: launchpad-gitops
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/launchpad-gitops
+          token: ${{ steps.gitops-token.outputs.token }}
+          path: gitops
+
+      - name: Point platform-api at the new image
+        working-directory: gitops/platform/platform-api
+        run: |
+          sed -i -E "s|^(\s*newTag:).*|\1 \"${{ github.sha }}\"|" kustomization.yaml
+          grep -n 'newTag' kustomization.yaml
+          git config user.name "launchpad-gitops-writer[bot]"
+          git config user.email "launchpad-gitops-writer[bot]@users.noreply.github.com"
+          git add kustomization.yaml
+          if git diff --cached --quiet; then echo "Already at this tag."; exit 0; fi
+          git commit -m "platform-api: deploy ${{ github.sha }}"
+          git push
