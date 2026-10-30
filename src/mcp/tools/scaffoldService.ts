@@ -13,8 +13,9 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
       description:
         "Bootstraps a brand-new application end to end: generates its source and infra repos " +
         "from the Launchpad templates, builds its container image, and creates its first " +
-        "environment, ci (its own Azure resource group, identity and the declared resources " +
-        "storage/keyvault), deployed at https://<app>-ci.launchpad.grot.io. Every later push to " +
+        "environment, ci (its own Azure resource group, identity and the declared resources: " +
+        "storage, keyvault, sql (serverless Azure SQL), servicebus, redis (Azure Managed Redis); " +
+        "all reached passwordless), deployed at https://<app>-ci.launchpad.grot.io. Every later push to " +
         "<app>-src redeploys ci. Returns a job id immediately; follow it with get_job " +
         "(typically 8-12 minutes).",
       inputSchema: {
@@ -25,7 +26,7 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
         resources: z
           .array(z.enum(KNOWN_RESOURCES))
           .default([])
-          .describe("Which Azure resources this app needs: any subset of storage, keyvault."),
+          .describe("Which Azure resources each environment of this app gets: any subset of storage, keyvault, sql, servicebus, redis."),
         port: z
           .number()
           .int()
