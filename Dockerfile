@@ -17,6 +17,9 @@ WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-USER node
+# Numeric UID (the image's "node" user), not the name: the pod sets
+# runAsNonRoot, and the kubelet can only verify that against a numeric user
+# ("image has non-numeric user (node), cannot verify user is non-root").
+USER 1000:1000
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
