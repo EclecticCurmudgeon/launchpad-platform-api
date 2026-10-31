@@ -66,3 +66,19 @@ a file" operation — each of those is a separate authenticated call, which
 is why `templates.ts` has one function per operation rather than one big
 "do everything" function. `orchestrator.ts` is where those individual
 calls get sequenced into the actual bootstrap flow.
+
+## Chat panel (Phase 6)
+
+`src/chat/` serves the portal's Chat tab at `/portal/api/*` (signed-in
+portal users only). Each turn sends the stored conversation plus the new
+user message to Claude (`@anthropic-ai/sdk`, `CHAT_MODEL`, default
+`claude-sonnet-5`, effort `CHAT_EFFORT`) with the API's own MCP tools as
+tool definitions (listed in-process, `src/chat/tools.ts`), and streams the
+reply to the browser as server-sent events. Tool calls are **never run
+here**: they end the turn and the browser shows them as draft forms; the
+user runs or skips each, and the results are sent back as `tool_result`s
+(`src/chat/turn.ts`). Conversations are append-only JSON blobs per user
+(`src/chat/store.ts`, storage from `launchpad-platform-infra/cluster/chat.tf`).
+Chat is off unless `ANTHROPIC_API_KEY` (Key Vault `anthropic-api-key`) and
+the storage settings are present. Process page:
+`launchpad-platform-infra/docs/processes/chat.md`.

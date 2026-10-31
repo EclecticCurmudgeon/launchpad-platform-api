@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { callTool, listTools, SessionExpiredError, type Tool } from "./mcp";
 import { SchemaForm } from "./SchemaForm";
+import { ChatPage } from "./ChatPage";
+import { chatStatus } from "./chat";
 
 // Three pages: Apps (what's deployed, live), Run (a form per tool), Jobs
 // (progress of long operations). Buttons on Apps open Run with a prefilled form.
 
-type Page = "apps" | "run" | "jobs";
+type Page = "apps" | "run" | "jobs" | "chat";
 type Values = Record<string, unknown>;
 
 interface EnvStatus {
@@ -217,6 +219,7 @@ export function App() {
   const [error, setError] = useState<string>();
   const [expired, setExpired] = useState(false);
   const [selectedJob, setSelectedJob] = useState<string>();
+  const [chat, setChat] = useState<{ enabled: boolean; model?: string }>({ enabled: false });
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof SessionExpiredError) setExpired(true);
@@ -237,6 +240,7 @@ export function App() {
 
   useEffect(() => {
     listTools().then(setTools, fail);
+    chatStatus().then(setChat, () => setChat({ enabled: false }));
     void reloadApps();
   }, [reloadApps, fail]);
 
@@ -282,9 +286,9 @@ export function App() {
     <div className="app">
       <nav>
         <strong className="brand">Launchpad</strong>
-        {(["apps", "run", "jobs"] as Page[]).map((p) => (
+        {(["apps", "run", "jobs", ...(chat.enabled ? ["chat"] : [])] as Page[]).map((p) => (
           <button key={p} className={page === p ? "active" : undefined} onClick={() => setPage(p)}>
-            {p === "apps" ? "Apps" : p === "run" ? "Run" : "Jobs"}
+            {p === "apps" ? "Apps" : p === "run" ? "Run" : p === "jobs" ? "Jobs" : "Chat"}
           </button>
         ))}
       </nav>
@@ -324,6 +328,16 @@ export function App() {
           </div>
         )}
         {page === "jobs" && <JobsPage selected={selectedJob} select={setSelectedJob} />}
+        {page === "chat" && (
+          <ChatPage
+            tools={tools}
+            model={chat.model}
+            openJobs={(id) => {
+              setSelectedJob(id);
+              setPage("jobs");
+            }}
+          />
+        )}
         {page !== "run" && error && !expired && <p className="error">{error}</p>}
       </main>
     </div>

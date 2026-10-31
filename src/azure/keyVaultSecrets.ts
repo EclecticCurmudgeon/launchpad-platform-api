@@ -17,6 +17,7 @@ const SECRET_NAME_TO_ENV_VAR: Record<string, string> = {
   "env-dispatcher-app-id": "ENV_DISPATCHER_APP_ID",
   "env-dispatcher-private-key": "ENV_DISPATCHER_PRIVATE_KEY",
   "argocd-auth-token": "ARGOCD_AUTH_TOKEN",
+  "anthropic-api-key": "ANTHROPIC_API_KEY",
 };
 
 /**

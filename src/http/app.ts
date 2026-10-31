@@ -8,6 +8,7 @@ import type { Config } from "../config.js";
 import { createLaunchpadMcpServer } from "../mcp/server.js";
 import { createEntraAuthMiddleware, type AuthedRequest } from "../auth/entraAuth.js";
 import { log } from "../util/log.js";
+import { registerChatRoutes } from "../chat/routes.js";
 
 /**
  * One MCP server instance per HTTP session, keyed by the MCP session ID
@@ -18,12 +19,16 @@ import { log } from "../util/log.js";
  */
 export function createApp(config: Config): express.Express {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: "1mb" }));
 
   // Unauthenticated on purpose — a liveness probe target, nothing sensitive.
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok" });
   });
+
+  const entraAuth = createEntraAuthMiddleware(config);
+  // Chat API for the portal (Phase 6), before the static files below.
+  registerChatRoutes(app, config, entraAuth);
 
   // The portal (Phase 5): a static React build, reached in the cluster only
   // through oauth2-proxy on portal.<base_domain>. Its calls to /mcp carry the
@@ -45,7 +50,6 @@ export function createApp(config: Config): express.Express {
     log.info("no portal build found; /portal not served", { portalDir });
   }
 
-  const entraAuth = createEntraAuthMiddleware(config);
   const transports = new Map<string, StreamableHTTPServerTransport>();
 
   app.post("/mcp", entraAuth, async (req: AuthedRequest, res) => {

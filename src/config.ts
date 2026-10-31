@@ -80,6 +80,14 @@ const envSchema = z.object({
     .optional()
     .transform((s) => (s ?? "").split(",").map((v) => v.trim()).filter(Boolean)),
 
+  // Chat panel (Phase 6). The key comes from Key Vault (anthropic-api-key,
+  // prerequisite P9); without it, or without storage, chat is off.
+  ANTHROPIC_API_KEY: z.string().optional().or(z.literal("")),
+  CHAT_MODEL: z.string().default("claude-sonnet-5"),
+  CHAT_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
+  CHAT_STORAGE_URL: z.string().url().optional().or(z.literal("")),
+  CHAT_CONTAINER: z.string().optional().or(z.literal("")),
+
   ARGOCD_SERVER_URL: z.string().url().optional().or(z.literal("")),
   ARGOCD_AUTH_TOKEN: z.string().optional().or(z.literal("")),
 });
