@@ -52,6 +52,14 @@ const envSchema = z.object({
   // can commit deployments (wf-create-environment, wf-build-and-deploy, ...).
   GITOPS_WRITER_APP_ID: z.string().regex(/^\d+$/, "GITOPS_WRITER_APP_ID must be the numeric GitHub App ID"),
   GITOPS_WRITER_PRIVATE_KEY: z.string().includes("PRIVATE KEY", { message: "GITOPS_WRITER_PRIVATE_KEY must be the app's PEM private key" }),
+  // The launchpad-env-dispatcher GitHub App (Actions: Read & write, installed
+  // on app infra repos only). Handed to every <app>-src repo so a build whose
+  // descriptor changes ci's resources can dispatch create-environment in
+  // <app>-infra; each new <app>-infra is added to its installation. Optional:
+  // without it, descriptor changes need create_environment by hand
+  // (launchpad-platform-infra docs/prerequisites.md P10).
+  ENV_DISPATCHER_APP_ID: z.string().regex(/^\d+$/, "ENV_DISPATCHER_APP_ID must be the numeric GitHub App ID").optional().or(z.literal("")),
+  ENV_DISPATCHER_PRIVATE_KEY: z.string().includes("PRIVATE KEY", { message: "ENV_DISPATCHER_PRIVATE_KEY must be the app's PEM private key" }).optional().or(z.literal("")),
 
   TF_STATE_RG: z.string().min(1),
   TF_STATE_SA: z.string().min(1),
@@ -69,6 +77,7 @@ const envSchema = z.object({
 
 export type Config = z.infer<typeof envSchema> & {
   argocd: { serverUrl: string; authToken: string } | null;
+  envDispatcher: { appId: string; privateKey: string } | null;
 };
 
 let cached: Config | undefined;
@@ -98,7 +107,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ? { serverUrl: data.ARGOCD_SERVER_URL, authToken: data.ARGOCD_AUTH_TOKEN }
       : null;
 
-  cached = { ...data, argocd };
+  const envDispatcher =
+    data.ENV_DISPATCHER_APP_ID && data.ENV_DISPATCHER_PRIVATE_KEY
+      ? { appId: data.ENV_DISPATCHER_APP_ID, privateKey: data.ENV_DISPATCHER_PRIVATE_KEY }
+      : null;
+
+  cached = { ...data, argocd, envDispatcher };
   return cached;
 }
 

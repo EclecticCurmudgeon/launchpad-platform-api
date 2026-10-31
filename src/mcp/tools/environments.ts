@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Config } from "../../config.js";
-import { createEnvironment, destroyEnvironment, promote } from "../../environments.js";
+import { createEnvironment, destroyEnvironment, promote, updateService } from "../../environments.js";
+import { KNOWN_RESOURCES } from "../../types.js";
 import { getJob, listJobs } from "../../jobs.js";
 import { jobStarted, json } from "./jobResponse.js";
 
@@ -39,7 +40,9 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
       title: "Promote a build between environments",
       description:
         "Moves environment `to` onto the exact image environment `from` runs (build once, " +
-        "promote). Both environments must exist. Returns a job id; follow it with get_job.",
+        "promote). Both environments must exist. If that build's descriptor has different " +
+        "resource types, `to` gets the added ones first; removed ones stay as pendingRemoval " +
+        "until confirmed with update_service. Returns a job id; follow it with get_job.",
       inputSchema: {
         appName,
         from: envName("Source environment, e.g. ci."),
@@ -48,6 +51,35 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
     },
     async ({ appName, from, to }) =>
       jobStarted(await promote(config, { app: appName, from, to }), `Promoting ${appName} ${from} -> ${to}`),
+  );
+
+  server.registerTool(
+    "update_service",
+    {
+      title: "Change an app's resource types",
+      description:
+        "Two uses. (1) resources: the full new list of resource types for the app " +
+        `(${KNOWN_RESOURCES.join(", ")}). Commits it to <app>-src descriptor.yaml; that build ` +
+        "creates added resources in ci, then deploys. Other environments change when the build " +
+        "is promoted. Removed types are NOT deleted: they stay as pendingRemoval. " +
+        "(2) env + confirmRemove: deletes pending-removal types from one environment, with " +
+        "their data, once it is Synced/Healthy on its current image. Returns a job id; follow " +
+        "it with get_job.",
+      inputSchema: {
+        appName,
+        resources: z.array(z.enum(KNOWN_RESOURCES)).optional().describe("The complete new list of resource types."),
+        env: envName("With confirmRemove: the environment to delete them from.").optional(),
+        confirmRemove: z
+          .array(z.enum(KNOWN_RESOURCES))
+          .optional()
+          .describe("Pending-removal types to delete now in env (their data is lost)."),
+      },
+    },
+    async ({ appName, resources, env, confirmRemove }) =>
+      jobStarted(
+        await updateService(config, { app: appName, resources, env, confirmRemove }),
+        confirmRemove?.length ? `Removing ${confirmRemove.join(", ")} from ${appName}-${env}` : `Updating ${appName}'s resources`,
+      ),
   );
 
   server.registerTool(
@@ -75,7 +107,7 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
     {
       title: "Get a job's progress",
       description:
-        "Status of a job started by scaffold_service, create_environment, promote, " +
+        "Status of a job started by scaffold_service, create_environment, promote, update_service, " +
         "destroy_environment or decommission_service: running/succeeded/failed, its steps, the " +
         "GitHub workflow runs it dispatched (with links), and its result or error. Without a " +
         "jobId, lists recent jobs (optionally for one app). Jobs are kept in memory, so an API " +

@@ -1,10 +1,21 @@
 import yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
-import { dispatchWorkflowAndGetRunId, getFileText, listDirectoryFiles, waitForWorkflowRun } from "./github/templates.js";
+import { addRepoToAppInstallation } from "./github/appInstallation.js";
+import {
+  dispatchWorkflowAndGetRunId,
+  getFileText,
+  listDirectoryFiles,
+  putFileContents,
+  setRepoSecret,
+  setRepoVariable,
+  waitForWorkflowRun,
+} from "./github/templates.js";
+import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
+import { confirmRemoval, resourceDiff, sameResources, wantedResources } from "./resourceChanges.js";
 import { startJob, type Job, type JobContext } from "./jobs.js";
 import { infraRepoName, instanceName, sourceRepoName, validateAppName, validateEnvName } from "./naming.js";
-import type { Descriptor, KnownResource } from "./types.js";
+import { KNOWN_RESOURCES, type Descriptor, type KnownResource } from "./types.js";
 
 // Environment operations (Phase 3, launchpad-platform-infra
 // docs/architecture/10-phase3-plan.md). Each one dispatches a workflow in
@@ -18,7 +29,10 @@ export interface EnvironmentSummary {
   env: string;
   url: string;
   image?: string;
+  /** Applied resource types (including any pending removal). */
   resources?: KnownResource[];
+  /** Applied but no longer wanted; removed only with update_service confirmRemove. */
+  pendingRemoval?: KnownResource[];
   namespace?: string;
 }
 
@@ -48,17 +62,18 @@ export async function listEnvironments(config: Config, app: string): Promise<Env
         url: `https://${instanceName(app, env)}.${BASE_DOMAIN}`,
         image: img ? `${img.repository}:${img.tag}` : undefined,
         resources: instance?.resources,
+        ...(instance?.pendingRemoval?.length ? { pendingRemoval: instance.pendingRemoval } : {}),
         namespace: instance?.namespace,
       };
     }),
   );
 }
 
-/** The app's descriptor (resource types, port) from <app>-src main. */
-export async function readDescriptor(config: Config, app: string): Promise<Descriptor> {
+/** The app's descriptor (resource types, port) from <app>-src main, or at `ref` (an image's commit). */
+export async function readDescriptor(config: Config, app: string, ref?: string): Promise<Descriptor> {
   const octokit = createGithubClient(config);
-  const text = await getFileText(octokit, config.GITHUB_OWNER, sourceRepoName(app), "descriptor.yaml");
-  if (!text) throw new Error(`${sourceRepoName(app)}/descriptor.yaml not found; is "${app}" scaffolded?`);
+  const text = await getFileText(octokit, config.GITHUB_OWNER, sourceRepoName(app), "descriptor.yaml", ref);
+  if (!text) throw new Error(`${sourceRepoName(app)}/descriptor.yaml not found${ref ? ` at ${ref}` : ""}; is "${app}" scaffolded?`);
   const d = yaml.load(text) as Partial<Descriptor>;
   return { app, resources: (d.resources ?? []) as KnownResource[], port: d.port ?? 8080 };
 }
@@ -117,19 +132,181 @@ export async function createEnvironment(
   });
 }
 
-/** Moves env `to` onto the exact image env `from` runs. */
+/**
+ * Moves env `to` onto the exact image env `from` runs. If that image's
+ * descriptor has different resource types than `to`, `to`'s resources change
+ * too (create-environment: additions first; removals wait for
+ * update_service confirmRemove). Otherwise only the image tag moves.
+ */
 export async function promote(config: Config, input: { app: string; from: string; to: string }): Promise<Job> {
   validateAppName(input.app);
   validateEnvName(input.from);
   validateEnvName(input.to);
   if (input.from === input.to) throw new Error("from and to must differ.");
-  const envs = (await listEnvironments(config, input.app)).map((e) => e.env);
+  const envs = await listEnvironments(config, input.app);
+  const byName = new Map(envs.map((e) => [e.env, e]));
   for (const e of [input.from, input.to]) {
-    if (!envs.includes(e)) throw new Error(`${input.app} has no "${e}" environment (has: ${envs.join(", ") || "none"}).`);
+    if (!byName.has(e)) throw new Error(`${input.app} has no "${e}" environment (has: ${envs.map((x) => x.env).join(", ") || "none"}).`);
   }
+  const from = byName.get(input.from)!;
+  const to = byName.get(input.to)!;
+  const tag = from.image?.split(":").pop();
+  if (!tag) throw new Error(`${input.app}-${input.from} has no image to promote.`);
+  const descriptor = await readDescriptor(config, input.app, tag);
+  const have = wantedResources(to);
+  const changes = !sameResources(descriptor.resources, have);
   return startJob({ kind: "promote", app: input.app, env: input.to }, async (ctx) => {
-    await runInfraWorkflow(config, ctx, input.app, "promote.yml", { from: input.from, to: input.to });
-    return { app: input.app, from: input.from, to: input.to };
+    if (!changes) {
+      await runInfraWorkflow(config, ctx, input.app, "promote.yml", { from: input.from, to: input.to });
+      return { app: input.app, from: input.from, to: input.to, image: tag };
+    }
+    const { added, removed } = resourceDiff(have, descriptor.resources);
+    ctx.step(`image ${tag} changes ${input.app}-${input.to}'s resources: +[${added.join(", ")}] -[${removed.join(", ")}]`);
+    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", {
+      env: input.to,
+      resources: descriptor.resources.join(","),
+      port: String(descriptor.port),
+      image_tag: "",
+      image_from: input.from,
+    });
+    return {
+      app: input.app,
+      from: input.from,
+      to: input.to,
+      image: tag,
+      added,
+      pendingRemoval: removed,
+      ...(removed.length
+        ? { next: `Removing ${removed.join(", ")} deletes their data; when ${input.app}-${input.to} is healthy, run update_service with env "${input.to}" and confirmRemove [${removed.map((r) => `"${r}"`).join(", ")}].` }
+        : {}),
+    };
+  });
+}
+
+/**
+ * Gives an app's repos what a descriptor-driven ci update needs: the
+ * env-dispatcher app id + key on <app>-src, and <app>-infra on the app's
+ * installation. Idempotent; a no-op without the app (prerequisite P10).
+ */
+export async function ensureEnvDispatch(config: Config, app: string): Promise<boolean> {
+  if (!config.envDispatcher) return false;
+  const octokit = createGithubClient(config);
+  const owner = config.GITHUB_OWNER;
+  await setRepoVariable(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
+  await setRepoSecret(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
+  await addRepoToAppInstallation(octokit, config.envDispatcher, owner, infraRepoName(app));
+  return true;
+}
+
+/**
+ * Changes an app's resource types (commit to <app>-src descriptor.yaml; its
+ * build then updates ci), or confirms a pending removal in one environment.
+ */
+export async function updateService(
+  config: Config,
+  input: { app: string; resources?: string[]; env?: string; confirmRemove?: string[] },
+): Promise<Job> {
+  validateAppName(input.app);
+  const confirming = (input.confirmRemove?.length ?? 0) > 0;
+  if (confirming === (input.resources !== undefined)) {
+    throw new Error("Give either resources (change the app's resource types) or env + confirmRemove (delete pending ones), not both.");
+  }
+  return confirming ? confirmPendingRemoval(config, input.app, input.env, input.confirmRemove!) : changeResources(config, input.app, input.resources!);
+}
+
+async function changeResources(config: Config, app: string, resources: string[]): Promise<Job> {
+  const unknown = resources.filter((r) => !(KNOWN_RESOURCES as readonly string[]).includes(r));
+  if (unknown.length) throw new Error(`Unknown resource type(s) ${unknown.join(", ")}; supported: ${KNOWN_RESOURCES.join(", ")}.`);
+  const current = await readDescriptor(config, app);
+  const wanted = [...new Set(resources)].sort() as KnownResource[];
+  if (sameResources(current.resources, wanted)) throw new Error(`${app} already declares [${wanted.join(", ")}].`);
+  const { added, removed } = resourceDiff(current.resources, wanted);
+  return startJob({ kind: "update_service", app, env: "ci" }, async (ctx) => {
+    if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access ensured for this app");
+    const octokit = createGithubClient(config);
+    const owner = config.GITHUB_OWNER;
+    const src = sourceRepoName(app);
+    const text = await getFileText(octokit, owner, src, "descriptor.yaml");
+    const doc = { ...((text ? yaml.load(text) : {}) as object), app, resources: wanted };
+    const committedAt = new Date(Date.now() - 5000).toISOString();
+    const { commitSha } = await putFileContents(
+      octokit, owner, src, "descriptor.yaml", yaml.dump(doc, { noRefs: true }),
+      `Resources: +[${added.join(", ")}] -[${removed.join(", ")}] (update_service)`,
+    );
+    ctx.step(`descriptor committed (${commitSha}); its build updates ci`);
+    const build = await waitForRunOfCommit(config, ctx, src, commitSha);
+    if (build !== "success") throw new Error(`The build of ${commitSha} in ${src} did not succeed (${build}); ci was not updated.`);
+    // If ci's resources change, the build handed its update to
+    // create-environment in <app>-infra (a run started after our commit).
+    const infra = infraRepoName(app);
+    const { data } = await octokit.actions.listWorkflowRuns({
+      owner, repo: infra, workflow_id: "create-environment.yml", created: `>=${committedAt}`, per_page: 1,
+    });
+    const run = data.workflow_runs[0];
+    if (!run) ctx.step("ci's resources already matched; the build deployed it directly");
+    if (run) {
+      ctx.run({ repo: infra, workflow: "create-environment.yml", runId: run.id, url: run.html_url });
+      ctx.step(`ci update running (${run.html_url})`);
+      const conclusion = await waitForWorkflowRun(octokit, owner, infra, run.id, { timeoutMs: 30 * 60_000 });
+      if (conclusion !== "success") throw new Error(`create-environment ci did not succeed (${conclusion}). See ${run.html_url}`);
+    }
+    return {
+      app,
+      image: commitSha,
+      added,
+      pendingRemoval: removed,
+      next:
+        (removed.length
+          ? `ci keeps ${removed.join(", ")} until you confirm: update_service env "ci" confirmRemove [${removed.map((r) => `"${r}"`).join(", ")}] (deletes their data). `
+          : "") + "Other environments change when this build is promoted to them.",
+    };
+  });
+}
+
+async function waitForRunOfCommit(config: Config, ctx: JobContext, repo: string, sha: string): Promise<string> {
+  const octokit = createGithubClient(config);
+  const owner = config.GITHUB_OWNER;
+  for (let i = 0; i < 40; i++) {
+    const { data } = await octokit.actions.listWorkflowRunsForRepo({ owner, repo, head_sha: sha, per_page: 1 });
+    const run = data.workflow_runs[0];
+    if (run) {
+      ctx.run({ repo, workflow: run.path ?? "build", runId: run.id, url: run.html_url });
+      ctx.step(`build running (${run.html_url})`);
+      return waitForWorkflowRun(octokit, owner, repo, run.id, { timeoutMs: 30 * 60_000 });
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  throw new Error(`No build started for ${sha} in ${repo}.`);
+}
+
+async function confirmPendingRemoval(config: Config, app: string, env: string | undefined, confirm: string[]): Promise<Job> {
+  if (!env) throw new Error("confirmRemove needs env (the environment to delete them from).");
+  validateEnvName(env);
+  const e = (await listEnvironments(config, app)).find((x) => x.env === env);
+  if (!e) throw new Error(`${app} has no "${env}" environment.`);
+  const resources = confirmRemoval(e, confirm);
+  // Decision U2: delete only once the env is healthy on code that no longer uses them.
+  const name = instanceName(app, env);
+  if (!liveStatusAvailable(config)) throw new Error(`Can't check ${name}'s health (no ArgoCD access), so nothing is removed.`);
+  const live = await liveApplicationStatus(config, name);
+  const tag = e.image?.split(":").pop() ?? "";
+  if (!live || live.syncStatus !== "Synced" || live.healthStatus !== "Healthy" || !live.images.some((i) => i.endsWith(`:${tag}`))) {
+    throw new Error(
+      `${name} isn't Synced and Healthy on its image ${tag} (now: ${live ? `${live.syncStatus}/${live.healthStatus}, running ${live.images.join(", ") || "nothing"}` : "no Application"}); nothing removed. Try again once it is.`,
+    );
+  }
+  const descriptor = await readDescriptor(config, app, tag);
+  return startJob({ kind: "update_service", app, env }, async (ctx) => {
+    ctx.step(`${name} is Synced/Healthy on ${tag}; removing ${confirm.join(", ")} (their data is deleted)`);
+    await runInfraWorkflow(config, ctx, app, "create-environment.yml", {
+      env,
+      resources: resources.join(","),
+      port: String(descriptor.port),
+      image_tag: "",
+      image_from: env,
+      confirm_remove: confirm.join(","),
+    });
+    return { app, env, removed: confirm, resources };
   });
 }
 

@@ -143,9 +143,10 @@ export async function getFileText(
   owner: string,
   repo: string,
   path: string,
+  ref?: string,
 ): Promise<string | undefined> {
   try {
-    const { data } = await octokit.repos.getContent({ owner, repo, path });
+    const { data } = await octokit.repos.getContent({ owner, repo, path, ...(ref ? { ref } : {}) });
     if (Array.isArray(data) || data.type !== "file") return undefined;
     return Buffer.from(data.content, "base64").toString("utf-8");
   } catch (err: any) {

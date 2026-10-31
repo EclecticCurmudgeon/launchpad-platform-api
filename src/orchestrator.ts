@@ -9,7 +9,8 @@ import {
   waitForRepoReady,
 } from "./github/templates.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
-import { listEnvironments, runInfraWorkflow } from "./environments.js";
+import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
+import { ensureEnvDispatch, listEnvironments, runInfraWorkflow } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
 import { infraRepoName, instanceName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
@@ -107,6 +108,9 @@ export function scaffoldService(config: Config, input: ScaffoldServiceInput): Jo
       branch: infraRepo.defaultBranch,
     });
 
+    // Lets a descriptor change in <app>-src update ci's resources by itself.
+    if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access set up (descriptor changes update ci)");
+
     // --- 3. The ci environment ---
     await runInfraWorkflow(config, ctx, app, "create-environment.yml", {
       env: "ci",
@@ -132,7 +136,7 @@ export function scaffoldService(config: Config, input: ScaffoldServiceInput): Jo
 }
 
 /** What's declared in launchpad-gitops for each of the app's environments,
- *  plus live ArgoCD sync/health per environment when configured. */
+ *  plus live ArgoCD sync/health per environment when available. */
 export async function getServiceStatus(config: Config, appName: string) {
   validateAppName(appName);
   const environments = await listEnvironments(config, appName);
@@ -144,14 +148,15 @@ export async function getServiceStatus(config: Config, appName: string) {
     };
   }
 
+  const live = liveStatusAvailable(config);
   const withLive = await Promise.all(
     environments.map(async (e) => {
-      if (!config.argocd) return e;
-      const live = await fetchArgoCdStatus(config.argocd, instanceName(appName, e.env)).catch((err) => {
-        log.warn("failed to fetch live ArgoCD status", { appName, env: e.env, error: String(err) });
+      if (!live) return e;
+      const status = await liveApplicationStatus(config, instanceName(appName, e.env)).catch((err) => {
+        log.warn("failed to read live ArgoCD status", { appName, env: e.env, error: String(err) });
         return null;
       });
-      return { ...e, live };
+      return { ...e, live: status && { syncStatus: status.syncStatus, healthStatus: status.healthStatus } };
     }),
   );
 
@@ -159,24 +164,9 @@ export async function getServiceStatus(config: Config, appName: string) {
     appName,
     found: true as const,
     environments: withLive,
-    liveStatusNote: config.argocd
+    liveStatusNote: live
       ? undefined
-      : "ARGOCD_SERVER_URL/ARGOCD_AUTH_TOKEN not configured: reporting declared (committed) state only, not live sync/health.",
-  };
-}
-
-async function fetchArgoCdStatus(
-  argocd: { serverUrl: string; authToken: string },
-  application: string,
-): Promise<{ syncStatus: string; healthStatus: string }> {
-  const res = await fetch(`${argocd.serverUrl}/api/v1/applications/${application}`, {
-    headers: { Authorization: `Bearer ${argocd.authToken}` },
-  });
-  if (!res.ok) throw new Error(`ArgoCD API returned ${res.status} for application ${application}`);
-  const data = (await res.json()) as { status?: { sync?: { status?: string }; health?: { status?: string } } };
-  return {
-    syncStatus: data.status?.sync?.status ?? "Unknown",
-    healthStatus: data.status?.health?.status ?? "Unknown",
+      : "No ArgoCD access (not in the cluster, ARGOCD_SERVER_URL/ARGOCD_AUTH_TOKEN unset): reporting declared (committed) state only, not live sync/health.",
   };
 }
 
