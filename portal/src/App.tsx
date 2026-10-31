@@ -1,0 +1,331 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { callTool, listTools, SessionExpiredError, type Tool } from "./mcp";
+import { SchemaForm } from "./SchemaForm";
+
+// Three pages: Apps (what's deployed, live), Run (a form per tool), Jobs
+// (progress of long operations). Buttons on Apps open Run with a prefilled form.
+
+type Page = "apps" | "run" | "jobs";
+type Values = Record<string, unknown>;
+
+interface EnvStatus {
+  env: string;
+  url: string;
+  image?: string;
+  resources?: string[];
+  pendingRemoval?: string[];
+  live?: { syncStatus: string; healthStatus: string } | null;
+}
+interface AppStatus {
+  appName: string;
+  found: boolean;
+  environments?: EnvStatus[];
+}
+interface JobSummary {
+  jobId: string;
+  kind: string;
+  app: string;
+  env?: string;
+  status: string;
+  startedAt: string;
+}
+
+// Shown on Run; the rest (get_job, list_apps, get_service_status) feed the pages.
+const RUN_ORDER = ["deploy", "promote", "create_environment", "update_service", "scaffold_service", "destroy_environment", "decommission_service"];
+
+const shortImage = (image?: string) => image?.split(":").pop()?.slice(0, 7) ?? "—";
+
+function Health({ live }: { live?: EnvStatus["live"] }) {
+  if (!live) return <span className="pill unknown">unknown</span>;
+  const ok = live.syncStatus === "Synced" && live.healthStatus === "Healthy";
+  return <span className={`pill ${ok ? "ok" : "warn"}`}>{`${live.syncStatus} / ${live.healthStatus}`}</span>;
+}
+
+function AppsPage(props: { apps: AppStatus[] | undefined; loading: boolean; reload: () => void; open: (tool: string, values: Values) => void }) {
+  if (!props.apps) return <p>{props.loading ? "Loading…" : "No data."}</p>;
+  return (
+    <div>
+      <div className="toolbar">
+        <button onClick={props.reload} disabled={props.loading}>
+          {props.loading ? "Refreshing…" : "Refresh"}
+        </button>
+        <button onClick={() => props.open("scaffold_service", {})}>New app</button>
+      </div>
+      {props.apps.length === 0 && <p>No apps yet.</p>}
+      {props.apps.map((a) => (
+        <section key={a.appName} className="card">
+          <header>
+            <h2>{a.appName}</h2>
+            <span className="actions">
+              <button onClick={() => props.open("deploy", { appName: a.appName })}>Deploy to ci</button>
+              <button onClick={() => props.open("update_service", { appName: a.appName })}>Change resources</button>
+              <button onClick={() => props.open("decommission_service", { appName: a.appName, dryRun: true })}>Decommission…</button>
+            </span>
+          </header>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Env</th>
+                  <th>Health</th>
+                  <th>Image</th>
+                  <th>Resources</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {(a.environments ?? []).map((e) => (
+                  <tr key={e.env}>
+                    <td>
+                      <a href={e.url} target="_blank" rel="noreferrer">
+                        {e.env}
+                      </a>
+                    </td>
+                    <td>
+                      <Health live={e.live} />
+                    </td>
+                    <td>
+                      <code>{shortImage(e.image)}</code>
+                    </td>
+                    <td>
+                      {(e.resources ?? []).filter((r) => !e.pendingRemoval?.includes(r)).join(", ") || "—"}
+                      {e.pendingRemoval?.length ? <span className="pill warn">pending removal: {e.pendingRemoval.join(", ")}</span> : null}
+                    </td>
+                    <td className="actions">
+                      <button onClick={() => props.open("promote", { appName: a.appName, from: e.env })}>Promote from here</button>
+                      {e.pendingRemoval?.length ? (
+                        <button onClick={() => props.open("update_service", { appName: a.appName, env: e.env, confirmRemove: e.pendingRemoval })}>
+                          Confirm removal…
+                        </button>
+                      ) : null}
+                      <button onClick={() => props.open("destroy_environment", { appName: a.appName, env: e.env, confirm: `${a.appName}-${e.env}` })}>
+                        Destroy…
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function JobsPage(props: { selected?: string; select: (id: string) => void }) {
+  const [jobs, setJobs] = useState<JobSummary[]>([]);
+  const [detail, setDetail] = useState<any>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      try {
+        const list = (await callTool("get_job", {})) as JobSummary[];
+        if (stop) return;
+        setJobs(list);
+        if (props.selected) setDetail(await callTool("get_job", { jobId: props.selected }));
+        setError(undefined);
+      } catch (e) {
+        if (!stop) setError(String((e as Error).message));
+      }
+    };
+    void tick();
+    const timer = setInterval(tick, 10_000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [props.selected]);
+
+  return (
+    <div className="jobs">
+      {error && <p className="error">{error}</p>}
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Started</th>
+              <th>Kind</th>
+              <th>App</th>
+              <th>Env</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {jobs.map((j) => (
+              <tr key={j.jobId} className={j.jobId === props.selected ? "selected" : undefined} onClick={() => props.select(j.jobId)}>
+                <td>{new Date(j.startedAt).toLocaleString()}</td>
+                <td>{j.kind}</td>
+                <td>{j.app}</td>
+                <td>{j.env ?? ""}</td>
+                <td>
+                  <span className={`pill ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "bad" : "warn"}`}>{j.status}</span>
+                </td>
+              </tr>
+            ))}
+            {jobs.length === 0 && (
+              <tr>
+                <td colSpan={5}>No jobs since the API last started.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {detail && detail.id === props.selected && (
+        <section className="card">
+          <h2>
+            {detail.kind} {detail.app}
+            {detail.env ? `-${detail.env}` : ""}: {detail.status}
+          </h2>
+          <ol className="steps">
+            {(detail.steps ?? []).map((s: any, i: number) => (
+              <li key={i}>
+                <code>{new Date(s.at).toLocaleTimeString()}</code> {s.message}
+              </li>
+            ))}
+          </ol>
+          {(detail.runs ?? []).length > 0 && (
+            <p>
+              Runs:{" "}
+              {detail.runs.map((r: any) => (
+                <a key={r.runId} href={r.url} target="_blank" rel="noreferrer" className="run-link">
+                  {r.repo} / {r.workflow}
+                </a>
+              ))}
+            </p>
+          )}
+          {detail.error && <p className="error">{detail.error}</p>}
+          {detail.result && <pre>{JSON.stringify(detail.result, null, 2)}</pre>}
+        </section>
+      )}
+    </div>
+  );
+}
+
+export function App() {
+  const [page, setPage] = useState<Page>("apps");
+  const [tools, setTools] = useState<Tool[]>([]);
+  const [apps, setApps] = useState<AppStatus[]>();
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [toolName, setToolName] = useState("deploy");
+  const [initial, setInitial] = useState<Values>({});
+  const [formKey, setFormKey] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<any>();
+  const [error, setError] = useState<string>();
+  const [expired, setExpired] = useState(false);
+  const [selectedJob, setSelectedJob] = useState<string>();
+
+  const fail = useCallback((e: unknown) => {
+    if (e instanceof SessionExpiredError) setExpired(true);
+    setError((e as Error).message);
+  }, []);
+
+  const reloadApps = useCallback(async () => {
+    setLoadingApps(true);
+    try {
+      setApps((await callTool("list_apps", {})) as AppStatus[]);
+      setError(undefined);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setLoadingApps(false);
+    }
+  }, [fail]);
+
+  useEffect(() => {
+    listTools().then(setTools, fail);
+    void reloadApps();
+  }, [reloadApps, fail]);
+
+  const runnable = useMemo(
+    () => RUN_ORDER.map((n) => tools.find((t) => t.name === n)).filter((t): t is Tool => Boolean(t)),
+    [tools],
+  );
+  const tool = runnable.find((t) => t.name === toolName);
+  const suggestions = useMemo(() => {
+    const names = (apps ?? []).map((a) => a.appName);
+    const envs = [...new Set((apps ?? []).flatMap((a) => (a.environments ?? []).map((e) => e.env)))];
+    return { appName: names, env: envs, from: envs, to: envs, imageFrom: envs };
+  }, [apps]);
+
+  function open(name: string, values: Values) {
+    setToolName(name);
+    setInitial(values);
+    setFormKey((k) => k + 1);
+    setResult(undefined);
+    setError(undefined);
+    setPage("run");
+  }
+
+  async function run(args: Values) {
+    setBusy(true);
+    setResult(undefined);
+    setError(undefined);
+    try {
+      const r = await callTool(toolName, args);
+      setResult(r);
+      if (r && typeof r === "object" && "jobId" in r) {
+        setSelectedJob(String(r.jobId));
+        setPage("jobs");
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="app">
+      <nav>
+        <strong className="brand">Launchpad</strong>
+        {(["apps", "run", "jobs"] as Page[]).map((p) => (
+          <button key={p} className={page === p ? "active" : undefined} onClick={() => setPage(p)}>
+            {p === "apps" ? "Apps" : p === "run" ? "Run" : "Jobs"}
+          </button>
+        ))}
+      </nav>
+      {expired && (
+        <p className="error">
+          Your sign-in expired. <a href="/portal/">Reload</a> to sign in again.
+        </p>
+      )}
+      <main>
+        {page === "apps" && <AppsPage apps={apps} loading={loadingApps} reload={reloadApps} open={open} />}
+        {page === "run" && (
+          <div>
+            <label className="field">
+              <span className="label">Operation</span>
+              <select
+                value={toolName}
+                onChange={(e) => {
+                  setToolName(e.target.value);
+                  setInitial({});
+                  setFormKey((k) => k + 1);
+                }}
+              >
+                {runnable.map((t) => (
+                  <option key={t.name} value={t.name}>
+                    {t.title ?? t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {tool ? (
+              <SchemaForm key={`${toolName}-${formKey}`} tool={tool} initial={initial} suggestions={suggestions} busy={busy} onRun={run} />
+            ) : (
+              <p>Loading operations…</p>
+            )}
+            {error && <p className="error">{error}</p>}
+            {result !== undefined && <pre>{typeof result === "string" ? result : JSON.stringify(result, null, 2)}</pre>}
+          </div>
+        )}
+        {page === "jobs" && <JobsPage selected={selectedJob} select={setSelectedJob} />}
+        {page !== "run" && error && !expired && <p className="error">{error}</p>}
+      </main>
+    </div>
+  );
+}

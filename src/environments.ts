@@ -145,14 +145,32 @@ export async function promote(config: Config, input: { app: string; from: string
   if (input.from === input.to) throw new Error("from and to must differ.");
   const envs = await listEnvironments(config, input.app);
   const byName = new Map(envs.map((e) => [e.env, e]));
-  for (const e of [input.from, input.to]) {
-    if (!byName.has(e)) throw new Error(`${input.app} has no "${e}" environment (has: ${envs.map((x) => x.env).join(", ") || "none"}).`);
+  if (!byName.has(input.from)) {
+    throw new Error(`${input.app} has no "${input.from}" environment (has: ${envs.map((x) => x.env).join(", ") || "none"}).`);
   }
   const from = byName.get(input.from)!;
-  const to = byName.get(input.to)!;
+  const to = byName.get(input.to);
   const tag = from.image?.split(":").pop();
   if (!tag) throw new Error(`${input.app}-${input.from} has no image to promote.`);
   const descriptor = await readDescriptor(config, input.app, tag);
+  if (!to) {
+    // Backlog 18: promoting to an environment that doesn't exist creates it
+    // with that build and that build's resource types.
+    return startJob({ kind: "promote", app: input.app, env: input.to }, async (ctx) => {
+      ctx.step(`${input.app}-${input.to} doesn't exist yet; creating it with ${input.from}'s image ${tag}`);
+      await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", {
+        env: input.to,
+        resources: descriptor.resources.join(","),
+        port: String(descriptor.port),
+        image_tag: "",
+        image_from: input.from,
+      });
+      return {
+        app: input.app, from: input.from, to: input.to, image: tag, created: true,
+        url: `https://${instanceName(input.app, input.to)}.${BASE_DOMAIN}`,
+      };
+    });
+  }
   const have = wantedResources(to);
   const changes = !sameResources(descriptor.resources, have);
   return startJob({ kind: "promote", app: input.app, env: input.to }, async (ctx) => {
@@ -236,20 +254,7 @@ async function changeResources(config: Config, app: string, resources: string[])
     ctx.step(`descriptor committed (${commitSha}); its build updates ci`);
     const build = await waitForRunOfCommit(config, ctx, src, commitSha);
     if (build !== "success") throw new Error(`The build of ${commitSha} in ${src} did not succeed (${build}); ci was not updated.`);
-    // If ci's resources change, the build handed its update to
-    // create-environment in <app>-infra (a run started after our commit).
-    const infra = infraRepoName(app);
-    const { data } = await octokit.actions.listWorkflowRuns({
-      owner, repo: infra, workflow_id: "create-environment.yml", created: `>=${committedAt}`, per_page: 1,
-    });
-    const run = data.workflow_runs[0];
-    if (!run) ctx.step("ci's resources already matched; the build deployed it directly");
-    if (run) {
-      ctx.run({ repo: infra, workflow: "create-environment.yml", runId: run.id, url: run.html_url });
-      ctx.step(`ci update running (${run.html_url})`);
-      const conclusion = await waitForWorkflowRun(octokit, owner, infra, run.id, { timeoutMs: 30 * 60_000 });
-      if (conclusion !== "success") throw new Error(`create-environment ci did not succeed (${conclusion}). See ${run.html_url}`);
-    }
+    await followCiHandOff(config, ctx, app, committedAt);
     return {
       app,
       image: commitSha,
@@ -340,4 +345,78 @@ export async function destroyEnvironmentSteps(config: Config, ctx: JobContext, a
 export async function infraHasEnvironmentWorkflows(config: Config, app: string): Promise<boolean> {
   const files = await listDirectoryFiles(createGithubClient(config), config.GITHUB_OWNER, infraRepoName(app), ".github/workflows");
   return files.some((f) => f.path.endsWith("/destroy-environment.yml"));
+}
+
+/** Apps with at least one environment, from launchpad-gitops/manifests/. */
+export async function listApps(config: Config): Promise<string[]> {
+  const octokit = createGithubClient(config);
+  try {
+    const { data } = await octokit.repos.getContent({ owner: config.GITHUB_OWNER, repo: config.GITOPS_REPO, path: "manifests" });
+    return Array.isArray(data) ? data.filter((e) => e.type === "dir").map((e) => e.name).sort() : [];
+  } catch (err: any) {
+    if (err?.status === 404) return [];
+    throw err;
+  }
+}
+
+/**
+ * Backlog 17: builds (if needed) and deploys a commit of <app>-src main to
+ * ci, without a push, by running its Build and deploy workflow with
+ * `commit`. Default: main's latest commit. Resource changes in that
+ * commit's descriptor follow Phase 4b (the build hands them to
+ * create-environment ci).
+ */
+export async function deploy(config: Config, input: { app: string; commit?: string }): Promise<Job> {
+  validateAppName(input.app);
+  const octokit = createGithubClient(config);
+  const owner = config.GITHUB_OWNER;
+  const src = sourceRepoName(input.app);
+  const workflow = await getFileText(octokit, owner, src, ".github/workflows/build-push.yml");
+  if (!workflow) throw new Error(`${src} has no build-push.yml; is "${input.app}" scaffolded?`);
+  if (!/^\s+commit:/m.test(workflow)) {
+    throw new Error(`${src} predates platform v0.6.0 (its Build and deploy has no commit input); move it with bump-platform-ref.sh first.`);
+  }
+  let sha: string;
+  if (input.commit) {
+    const { data } = await octokit.repos.getCommit({ owner, repo: src, ref: input.commit }).catch((err: any) => {
+      throw new Error(err?.status === 404 || err?.status === 422 ? `${src} has no commit "${input.commit}".` : String(err));
+    });
+    sha = data.sha;
+    const { data: cmp } = await octokit.repos.compareCommits({ owner, repo: src, base: sha, head: "main" });
+    if (cmp.status !== "ahead" && cmp.status !== "identical") {
+      throw new Error(`${sha.slice(0, 7)} is not on ${src} main (only commits of main can be deployed).`);
+    }
+  } else {
+    sha = (await octokit.repos.getBranch({ owner, repo: src, branch: "main" })).data.commit.sha;
+  }
+  return startJob({ kind: "deploy", app: input.app, env: "ci" }, async (ctx) => {
+    const startedAt = new Date(Date.now() - 5000).toISOString();
+    const runId = await dispatchWorkflowAndGetRunId(octokit, owner, src, "build-push.yml", "main", { commit: sha });
+    const url = `https://github.com/${owner}/${src}/actions/runs/${runId}`;
+    ctx.run({ repo: src, workflow: "build-push.yml", runId, url });
+    ctx.step(`building/deploying ${sha.slice(0, 7)} to ci (${url})`);
+    const conclusion = await waitForWorkflowRun(octokit, owner, src, runId, { timeoutMs: 30 * 60_000 });
+    if (conclusion !== "success") throw new Error(`Build and deploy of ${sha.slice(0, 7)} did not succeed (${conclusion}). See ${url}`);
+    await followCiHandOff(config, ctx, input.app, startedAt);
+    return { app: input.app, env: "ci", image: sha, url: `https://${instanceName(input.app, "ci")}.${BASE_DOMAIN}` };
+  });
+}
+
+/** If a build handed ci to create-environment (resource change), waits for that run. */
+async function followCiHandOff(config: Config, ctx: JobContext, app: string, since: string): Promise<void> {
+  const octokit = createGithubClient(config);
+  const owner = config.GITHUB_OWNER;
+  const infra = infraRepoName(app);
+  const { data } = await octokit.actions.listWorkflowRuns({
+    owner, repo: infra, workflow_id: "create-environment.yml", created: `>=${since}`, per_page: 1,
+  });
+  const run = data.workflow_runs[0];
+  if (!run) {
+    ctx.step("deployed to ci (no resource change)");
+    return;
+  }
+  ctx.run({ repo: infra, workflow: "create-environment.yml", runId: run.id, url: run.html_url });
+  ctx.step(`ci's resources change; create-environment ci running (${run.html_url})`);
+  const conclusion = await waitForWorkflowRun(octokit, owner, infra, run.id, { timeoutMs: 30 * 60_000 });
+  if (conclusion !== "success") throw new Error(`create-environment ci did not succeed (${conclusion}). See ${run.html_url}`);
 }

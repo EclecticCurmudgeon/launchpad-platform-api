@@ -149,14 +149,20 @@ az ad app credential reset --id "$ORCHESTRATOR_APP_ID"   # note the client secre
 `ORCHESTRATOR_AZURE_CLIENT_SECRET`, `APP_WORKFLOWS_OBJECT_ID` → the
 same-named `.env` variable.
 
-## Deferred, not forgotten: interactive user sign-in
+## Interactive user sign-in (the portal, Phase 5)
 
-Once the service-to-service path is proven, the fast-follow is an OAuth2
-authorization-code (or device-code, for a CLI-style agent) flow so a
-human operator's own Entra identity — not a shared app credential —
-authorizes each bootstrap request. That's a genuinely different auth flow
-(3-legged, not 2-legged), not a small tweak to `entraAuth.ts`, which is why
-it's scoped out of the MVP rather than half-built here.
+A person signs in through **oauth2-proxy** in front of
+`portal.launchpad.grot.io` (Entra authorization-code flow for the
+`launchpad-portal` app; only assigned users can sign in). oauth2-proxy
+forwards the user's delegated access token for this API in
+`X-Forwarded-Access-Token`; `entraAuth.ts` verifies it exactly like a
+bearer token (signature, issuer, audience), then `auth/authorize.ts` accepts
+it only if it was issued to `PORTAL_CLIENT_ID`, carries scope
+`Platform.Operate`, and the user's `oid` is in `PLATFORM_API_ALLOWED_USERS`.
+Agent (client-credentials) tokens are unchanged: no scope, app id in
+`PLATFORM_API_ALLOWED_CLIENTS`. Each portal tool call is logged with the
+user's name. Infra side: `launchpad-platform-infra/cluster/portal.tf`;
+process page: `launchpad-platform-infra/docs/processes/portal.md`.
 
 ## Cross-repo git access for generated infra repos' own Terraform
 

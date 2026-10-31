@@ -71,6 +71,15 @@ const envSchema = z.object({
     .min(1)
     .transform((s) => s.split(",").map((v) => v.trim()).filter(Boolean)),
 
+  // Portal users (Phase 5): delegated tokens issued to the launchpad-portal
+  // app (via oauth2-proxy) with scope Platform.Operate, for these user
+  // object ids only. Both unset = no user sign-in (agents only).
+  PORTAL_CLIENT_ID: z.string().optional().or(z.literal("")),
+  PLATFORM_API_ALLOWED_USERS: z
+    .string()
+    .optional()
+    .transform((s) => (s ?? "").split(",").map((v) => v.trim()).filter(Boolean)),
+
   ARGOCD_SERVER_URL: z.string().url().optional().or(z.literal("")),
   ARGOCD_AUTH_TOKEN: z.string().optional().or(z.literal("")),
 });

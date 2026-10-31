@@ -1,0 +1,66 @@
+:root {
+  --bg: #f7f7f5;
+  --fg: #1d1d1f;
+  --muted: #6b6b70;
+  --card: #ffffff;
+  --line: #e2e2e0;
+  --accent: #2f5bd3;
+  --ok: #1f7a3d;
+  --warn: #9a6400;
+  --bad: #b3261e;
+  color-scheme: light;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161618;
+    --fg: #ececee;
+    --muted: #9a9aa0;
+    --card: #1f1f22;
+    --line: #333338;
+    --accent: #7c9cf5;
+    --ok: #5cc17f;
+    --warn: #e0a640;
+    --bad: #f07b72;
+    color-scheme: dark;
+  }
+}
+body { margin: 0; background: var(--bg); color: var(--fg); }
+.app { max-width: 1100px; margin: 0 auto; padding: 0 16px 48px; }
+nav { display: flex; gap: 8px; align-items: center; padding: 16px 0; border-bottom: 1px solid var(--line); margin-bottom: 16px; flex-wrap: wrap; }
+.brand { margin-right: 16px; font-size: 1.1rem; }
+button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+nav button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; }
+.card header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.card h2 { font-size: 1.05rem; margin: 4px 0; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; border-top: none; }
+tr.selected td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.jobs tbody tr { cursor: pointer; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.85em; border: 1px solid currentColor; margin-left: 4px; white-space: nowrap; }
+.pill.ok { color: var(--ok); }
+.pill.warn { color: var(--warn); }
+.pill.bad { color: var(--bad); }
+.pill.unknown { color: var(--muted); }
+.form { display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin-top: 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; border: none; padding: 0; margin: 0; }
+.field.checkbox, label.checkbox { flex-direction: row; align-items: center; gap: 6px; flex-wrap: wrap; }
+.field small, .desc { color: var(--muted); }
+.label, legend { font-weight: 500; }
+.choices { display: flex; gap: 12px; flex-wrap: wrap; }
+input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+input:invalid { border-color: var(--bad); }
+.danger { border: 1px solid var(--bad); color: var(--bad); padding: 10px; border-radius: 6px; display: flex; flex-direction: column; gap: 6px; }
+.danger-button:not(:disabled) { background: var(--bad); color: #fff; border-color: var(--bad); }
+.error { color: var(--bad); }
+pre { background: var(--card); border: 1px solid var(--line); padding: 12px; border-radius: 6px; overflow-x: auto; }
+.steps { padding-left: 20px; }
+.run-link { margin-right: 12px; }

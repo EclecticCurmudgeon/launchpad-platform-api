@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { Config } from "../config.js";
 import { log } from "../util/log.js";
+import { authorizeClaims, type Caller } from "./authorize.js";
 
 // Service-to-service auth via Entra ID's client-credentials flow: a caller
 // (an MCP-capable agent, in the normal flow) presents a bearer token it
@@ -9,16 +10,17 @@ import { log } from "../util/log.js";
 // ID + secret (or certificate) — this API never sees or handles a
 // credential itself, only validates a token someone else already got.
 //
-// Interactive user sign-in (a human's own identity, not a shared app
-// credential) is a named fast-follow — see docs/auth.md — not implemented
-// here. This is deliberately the ONLY auth mechanism in the MVP.
+// Since Phase 5 a person signed in to the portal is also accepted: oauth2-proxy
+// forwards their delegated access token (X-Forwarded-Access-Token), which is
+// verified the same way and then checked by authorizeClaims (scope
+// Platform.Operate, issued to the portal app, allowed user).
 
 export interface AuthedRequest extends Request {
   // Named launchpadAuth, not auth — the MCP SDK's own Request typing
   // reserves `auth` for its own OAuth-style AuthInfo shape
   // ({token, clientId, scopes, ...}), and colliding with it on a
   // differently-shaped object is a real type error, not a style choice.
-  launchpadAuth?: { sub: string; appId: string };
+  launchpadAuth?: Caller;
 }
 
 export function createEntraAuthMiddleware(config: Config) {
@@ -33,11 +35,16 @@ export function createEntraAuthMiddleware(config: Config) {
 
   return async function entraAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     const header = req.headers.authorization;
-    if (!header?.startsWith("Bearer ")) {
+    const forwarded = req.headers["x-forwarded-access-token"];
+    const token = header?.startsWith("Bearer ")
+      ? header.slice("Bearer ".length)
+      : typeof forwarded === "string" && forwarded
+        ? forwarded
+        : undefined;
+    if (!token) {
       res.status(401).json({ error: "missing_bearer_token" });
       return;
     }
-    const token = header.slice("Bearer ".length);
 
     try {
       const { payload } = await jwtVerify(token, jwks, {
@@ -45,18 +52,23 @@ export function createEntraAuthMiddleware(config: Config) {
         issuer: [expectedIssuerV1, expectedIssuerV2],
       });
 
-      // Client-credentials tokens carry the calling application's client ID
-      // as `azp` (v2 tokens) or `appid` (v1 tokens) — check whichever is
-      // present against the allow-list, rather than trusting any token
-      // this tenant happens to issue.
-      const appId = (payload.azp as string | undefined) ?? (payload.appid as string | undefined);
-      if (!appId || !config.PLATFORM_API_ALLOWED_CLIENTS.includes(appId)) {
-        log.warn("rejected token: caller not in allow-list", { appId });
+      // Never trust any token this tenant happens to issue: the caller must
+      // be an allowed agent app, or an allowed user via the portal.
+      const caller = authorizeClaims(payload as Record<string, unknown>, {
+        allowedClients: config.PLATFORM_API_ALLOWED_CLIENTS,
+        portalClientId: config.PORTAL_CLIENT_ID || undefined,
+        allowedUsers: config.PLATFORM_API_ALLOWED_USERS,
+      });
+      if ("denied" in caller) {
+        log.warn("rejected token", { reason: caller.denied });
         res.status(403).json({ error: "caller_not_authorized" });
         return;
       }
 
-      req.launchpadAuth = { sub: String(payload.sub ?? ""), appId };
+      req.launchpadAuth = caller;
+      if (caller.kind === "user" && req.body?.method === "tools/call") {
+        log.info("portal action", { user: caller.name, tool: req.body?.params?.name });
+      }
       next();
     } catch (err) {
       log.warn("rejected token: verification failed", {

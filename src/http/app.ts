@@ -1,5 +1,8 @@
 import express from "express";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Config } from "../config.js";
 import { createLaunchpadMcpServer } from "../mcp/server.js";
@@ -21,6 +24,26 @@ export function createApp(config: Config): express.Express {
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok" });
   });
+
+  // The portal (Phase 5): a static React build, reached in the cluster only
+  // through oauth2-proxy on portal.<base_domain>. Its calls to /mcp carry the
+  // signed-in user's token (added by oauth2-proxy), checked by entraAuth.
+  // Same files from dist/http (image) and src/http (npm run dev).
+  const portalDir = join(dirname(fileURLToPath(import.meta.url)), "../../portal/dist");
+  if (existsSync(portalDir)) {
+    app.get("/", (_req, res) => res.redirect("/portal/"));
+    app.use(
+      "/portal",
+      (_req, res, next) => {
+        res.setHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        next();
+      },
+      express.static(portalDir, { index: "index.html", maxAge: "1h" }),
+    );
+  } else {
+    log.info("no portal build found; /portal not served", { portalDir });
+  }
 
   const entraAuth = createEntraAuthMiddleware(config);
   const transports = new Map<string, StreamableHTTPServerTransport>();
