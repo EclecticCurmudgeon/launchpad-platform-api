@@ -93,3 +93,7 @@ button.link.muted { color: var(--muted); }
 .mark.ok { color: var(--ok); } .mark.warn { color: var(--warn); } .mark.bad { color: var(--bad); } .mark.unknown { color: var(--muted); }
 pre.log { max-height: 320px; overflow: auto; font-size: 0.85em; }
 .events { padding-left: 18px; }
+/* Current resources note, ArgoCD links */
+.note { max-width: 640px; padding: 10px 12px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 10%, var(--card)); border: 1px solid var(--line); margin: 8px 0 0; }
+a.argo { font-size: 0.85em; white-space: nowrap; }
+.card header h2 { margin-bottom: 0; }

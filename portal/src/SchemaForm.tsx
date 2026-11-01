@@ -133,9 +133,14 @@ export function SchemaForm(props: {
   function submit(e: FormEvent) {
     e.preventDefault();
     if (blocked) return;
-    // Leave out empty optional fields (an empty list included).
+    // Leave out empty optional fields (an empty list included), except a list
+    // the form was opened with: emptying it is a real choice (e.g. untick
+    // every resource).
+    const prefilled = new Set(Object.keys(props.initial ?? {}));
     const args = Object.fromEntries(
-      Object.entries(values).filter(([k, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0 && !required.has(k))),
+      Object.entries(values).filter(
+        ([k, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0 && !required.has(k) && !prefilled.has(k)),
+      ),
     );
     props.onRun(args);
   }

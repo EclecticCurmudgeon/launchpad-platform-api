@@ -10,7 +10,7 @@ import {
 } from "./github/templates.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
-import { ensureEnvDispatch, listEnvironments, runInfraWorkflow } from "./environments.js";
+import { ensureEnvDispatch, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
 import { infraRepoName, instanceName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
@@ -160,9 +160,17 @@ export async function getServiceStatus(config: Config, appName: string) {
     }),
   );
 
+  // The app's declared resource types (descriptor.yaml on <app>-src main),
+  // what "change resources" starts from; environments show what they have.
+  const declaredResources = await readDescriptor(config, appName).then(
+    (d) => d.resources,
+    () => undefined,
+  );
+
   return {
     appName,
     found: true as const,
+    declaredResources,
     environments: withLive,
     liveStatusNote: live
       ? undefined

@@ -25,9 +25,15 @@ import { KNOWN_RESOURCES, type Descriptor, type KnownResource } from "./types.js
 
 const BASE_DOMAIN = "launchpad.grot.io";
 
+/** An app environment's Application in the ArgoCD UI. */
+export const argocdAppUrl = (app: string, env: string): string =>
+  `https://argocd.${BASE_DOMAIN}/applications/argocd/${instanceName(app, env)}`;
+
 export interface EnvironmentSummary {
   env: string;
   url: string;
+  /** This environment's Application in the ArgoCD UI. */
+  argocdUrl: string;
   image?: string;
   /** Applied resource types (including any pending removal). */
   resources?: KnownResource[];
@@ -60,6 +66,7 @@ export async function listEnvironments(config: Config, app: string): Promise<Env
       return {
         env,
         url: `https://${instanceName(app, env)}.${BASE_DOMAIN}`,
+        argocdUrl: argocdAppUrl(app, env),
         image: img ? `${img.repository}:${img.tag}` : undefined,
         resources: instance?.resources,
         ...(instance?.pendingRemoval?.length ? { pendingRemoval: instance.pendingRemoval } : {}),

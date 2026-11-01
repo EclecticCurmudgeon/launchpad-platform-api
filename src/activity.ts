@@ -2,6 +2,7 @@ import type { Config } from "./config.js";
 import { liveApplicationStatus } from "./argocd.js";
 import { inCluster, kubeGet } from "./cluster.js";
 import { createGithubClient } from "./github/client.js";
+import { argocdAppUrl } from "./environments.js";
 import { getJob } from "./jobs.js";
 import { instanceName } from "./naming.js";
 import { log } from "./util/log.js";
@@ -112,6 +113,7 @@ async function clusterActivity(config: Config, app: string, env: string) {
   const when = (e: KEvent) => e.lastTimestamp ?? e.eventTime ?? e.metadata.creationTimestamp;
   return {
     namespace: ns,
+    argocdUrl: argocdAppUrl(app, env),
     application: live && { syncStatus: live.syncStatus, healthStatus: live.healthStatus },
     pods: (pods?.items ?? []).map((p) => {
       const c = p.status.containerStatuses?.[0];

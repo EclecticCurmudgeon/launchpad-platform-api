@@ -14,6 +14,7 @@ type Values = Record<string, unknown>;
 interface EnvStatus {
   env: string;
   url: string;
+  argocdUrl?: string;
   image?: string;
   resources?: string[];
   pendingRemoval?: string[];
@@ -22,6 +23,8 @@ interface EnvStatus {
 interface AppStatus {
   appName: string;
   found: boolean;
+  /** Resource types in the app's descriptor.yaml (what Change resources starts from). */
+  declaredResources?: string[];
   environments?: EnvStatus[];
 }
 interface JobSummary {
@@ -44,7 +47,12 @@ function Health({ live }: { live?: EnvStatus["live"] }) {
   return <span className={`pill ${ok ? "ok" : "warn"}`}>{`${live.syncStatus} / ${live.healthStatus}`}</span>;
 }
 
-function AppsPage(props: { apps: AppStatus[] | undefined; loading: boolean; reload: () => void; open: (tool: string, values: Values) => void }) {
+function AppsPage(props: {
+  apps: AppStatus[] | undefined;
+  loading: boolean;
+  reload: () => void;
+  open: (tool: string, values: Values, note?: string) => void;
+}) {
   if (!props.apps) return <p>{props.loading ? "Loading…" : "No data."}</p>;
   return (
     <div>
@@ -58,10 +66,25 @@ function AppsPage(props: { apps: AppStatus[] | undefined; loading: boolean; relo
       {props.apps.map((a) => (
         <section key={a.appName} className="card">
           <header>
-            <h2>{a.appName}</h2>
+            <div>
+              <h2>{a.appName}</h2>
+              <small className="desc">Resources: {a.declaredResources?.length ? a.declaredResources.join(", ") : a.declaredResources ? "none" : "unknown"}</small>
+            </div>
             <span className="actions">
               <button onClick={() => props.open("deploy", { appName: a.appName })}>Deploy to ci</button>
-              <button onClick={() => props.open("update_service", { appName: a.appName })}>Change resources</button>
+              <button
+                onClick={() =>
+                  props.open(
+                    "update_service",
+                    { appName: a.appName, ...(a.declaredResources ? { resources: a.declaredResources } : {}) },
+                    a.declaredResources
+                      ? `${a.appName} currently has: ${a.declaredResources.join(", ") || "no resources"}. Tick to add, untick to remove. ci gets the change on its next build; other environments when it's promoted to them. Removals are only marked "pending removal" until you confirm them per environment.`
+                      : undefined,
+                  )
+                }
+              >
+                Change resources
+              </button>
               <button onClick={() => props.open("decommission_service", { appName: a.appName, dryRun: true })}>Decommission…</button>
             </span>
           </header>
@@ -83,6 +106,14 @@ function AppsPage(props: { apps: AppStatus[] | undefined; loading: boolean; relo
                       <a href={e.url} target="_blank" rel="noreferrer">
                         {e.env}
                       </a>
+                      {e.argocdUrl && (
+                        <>
+                          {" "}
+                          <a href={e.argocdUrl} target="_blank" rel="noreferrer" className="argo" title={`Open ${a.appName}-${e.env} in ArgoCD`}>
+                            ArgoCD ↗
+                          </a>
+                        </>
+                      )}
                     </td>
                     <td>
                       <Health live={e.live} />
@@ -221,6 +252,7 @@ export function App() {
   const [loadingApps, setLoadingApps] = useState(false);
   const [toolName, setToolName] = useState("deploy");
   const [initial, setInitial] = useState<Values>({});
+  const [note, setNote] = useState<string>();
   const [formKey, setFormKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<any>();
@@ -263,9 +295,10 @@ export function App() {
     return { appName: names, env: envs, from: envs, to: envs, imageFrom: envs };
   }, [apps]);
 
-  function open(name: string, values: Values) {
+  function open(name: string, values: Values, formNote?: string) {
     setToolName(name);
     setInitial(values);
+    setNote(formNote);
     setFormKey((k) => k + 1);
     setResult(undefined);
     setError(undefined);
@@ -316,6 +349,7 @@ export function App() {
                 onChange={(e) => {
                   setToolName(e.target.value);
                   setInitial({});
+                  setNote(undefined);
                   setFormKey((k) => k + 1);
                 }}
               >
@@ -326,6 +360,7 @@ export function App() {
                 ))}
               </select>
             </label>
+            {note && <p className="note">{note}</p>}
             {tool ? (
               <SchemaForm key={`${toolName}-${formKey}`} tool={tool} initial={initial} suggestions={suggestions} busy={busy} onRun={run} />
             ) : (

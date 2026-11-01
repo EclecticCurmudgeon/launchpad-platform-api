@@ -28,6 +28,7 @@ interface ActivityData {
   runs: Array<{ repo: string; workflow: string; url: string; status: string; conclusion?: string | null; jobs: GhJob[] }>;
   cluster?: {
     namespace: string;
+    argocdUrl?: string;
     application?: { syncStatus: string; healthStatus: string } | null;
     pods: Array<{ name: string; phase: string; ready: boolean; restarts: number; image?: string; waiting?: string }>;
     events: Array<{ at: string; type: string; reason: string; object: string; message: string; count?: number }>;
@@ -143,6 +144,14 @@ export function Activity({ jobId, running }: { jobId: string; running: boolean }
               </span>
             ) : (
               <span className="pill unknown">no Application yet</span>
+            )}
+            {data.cluster.argocdUrl && (
+              <>
+                {" "}
+                <a href={data.cluster.argocdUrl} target="_blank" rel="noreferrer" className="argo">
+                  ArgoCD ↗
+                </a>
+              </>
             )}
           </h3>
           {data.cluster.pods.length > 0 && (
