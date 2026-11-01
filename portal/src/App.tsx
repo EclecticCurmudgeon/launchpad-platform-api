@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { callTool, listTools, SessionExpiredError, type Tool } from "./mcp";
 import { SchemaForm } from "./SchemaForm";
 import { ChatPage } from "./ChatPage";
+import { Activity } from "./Activity";
 import { chatStatus } from "./chat";
 
 // Three pages: Apps (what's deployed, live), Run (a form per tool), Jobs
@@ -199,7 +200,14 @@ function JobsPage(props: { selected?: string; select: (id: string) => void }) {
             </p>
           )}
           {detail.error && <p className="error">{detail.error}</p>}
-          {detail.result && <pre>{JSON.stringify(detail.result, null, 2)}</pre>}
+          <h3>Activity</h3>
+          <Activity jobId={detail.id} running={detail.status === "running"} />
+          {detail.result && (
+            <details>
+              <summary>Result</summary>
+              <pre>{JSON.stringify(detail.result, null, 2)}</pre>
+            </details>
+          )}
         </section>
       )}
     </div>

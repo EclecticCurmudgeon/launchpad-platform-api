@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Config } from "../../config.js";
 import { createEnvironment, deploy, destroyEnvironment, listApps, promote, updateService } from "../../environments.js";
 import { getServiceStatus } from "../../orchestrator.js";
+import { getJobActivity } from "../../activity.js";
 import { KNOWN_RESOURCES } from "../../types.js";
 import { getJob, listJobs } from "../../jobs.js";
 import { jobStarted, json } from "./jobResponse.js";
@@ -138,6 +139,26 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
     },
     async ({ appName, env, confirm, force }) =>
       jobStarted(await destroyEnvironment(config, { app: appName, env, confirm, force }), `Destroying ${appName}-${env}`),
+  );
+
+  server.registerTool(
+    "get_job_activity",
+    {
+      title: "Watch what a job is doing",
+      description:
+        "Live detail of a job: for each GitHub workflow run it started, the jobs and steps with " +
+        "their status and timing and the last lines of each job's log (GitHub serves a job's " +
+        "log once it finishes); for operations on an environment, that environment's ArgoCD " +
+        "sync/health, its pods and recent Kubernetes events. Read-only; nothing is stored.",
+      inputSchema: {
+        jobId: z.string().describe("The id a tool returned."),
+        logLines: z.number().int().min(0).max(400).optional().describe("Log lines per GitHub job (default 60)."),
+      },
+    },
+    async ({ jobId, logLines }) => {
+      const activity = await getJobActivity(config, jobId, logLines);
+      return json(activity ?? { jobId, found: false, message: "Unknown job (the API may have restarted); check get_service_status." });
+    },
   );
 
   server.registerTool(
