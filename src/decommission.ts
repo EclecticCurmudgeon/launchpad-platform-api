@@ -88,7 +88,6 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
   const leftovers = [
     `ACR images ${src}:* (platform-api has no ACR credentials; harmless, a re-scaffold adds new tags)`,
     `Terraform state blobs ${app}/<env>.tfstate (emptied by each destroy; a re-scaffold of the same name reuses them)`,
-    `Kubernetes namespaces ${app}-<env> (ArgoCD's CreateNamespace never deletes them; they are empty)`,
   ];
   if (f.infraRepo === "absent") {
     leftovers.push(`Resource groups ${app}-<env>-rg, if any still exist: there was no ${infra} repo to destroy them from`);
