@@ -17,12 +17,23 @@ import { log } from "./util/log.js";
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z /;
 
-/** The last `lines` lines of a GitHub job log: no ANSI colours, no timestamps, no blank runs. */
+/**
+ * The last `lines` lines of a GitHub job log: no ANSI colours, no
+ * timestamps, no blank runs, and nothing from GitHub's own clean-up at the
+ * end (post-step "Post job cleanup." onwards), so the tail is the job's real
+ * output (e.g. Terraform's result) rather than runner housekeeping.
+ */
 export function logTail(raw: string, lines: number): string[] {
-  const out = raw
+  let out = raw
     .split(/\r?\n/)
     .map((l) => l.replace(TIMESTAMP, "").replace(ANSI, "").replace(/\s+$/, ""))
     .filter((l, i, all) => l !== "" || (i > 0 && all[i - 1] !== ""));
+  const cleanup = out.indexOf("Post job cleanup.");
+  if (cleanup > 0) {
+    // Drop the "##[group]Post ..." header that opens the clean-up, too.
+    const start = /^##\[group\]Post /.test(out[cleanup - 1] ?? "") ? cleanup - 1 : cleanup;
+    out = out.slice(0, start);
+  }
   return out.slice(-lines);
 }
 
