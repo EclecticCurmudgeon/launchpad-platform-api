@@ -4,6 +4,7 @@ import { registerScaffoldServiceTool } from "./tools/scaffoldService.js";
 import { registerGetServiceStatusTool } from "./tools/getServiceStatus.js";
 import { registerDecommissionServiceTool } from "./tools/decommissionService.js";
 import { registerEnvironmentTools } from "./tools/environments.js";
+import { registerOperationTools } from "./tools/operations.js";
 
 export function createLaunchpadMcpServer(config: Config): McpServer {
   const server = new McpServer({
@@ -15,6 +16,7 @@ export function createLaunchpadMcpServer(config: Config): McpServer {
   registerGetServiceStatusTool(server, config);
   registerDecommissionServiceTool(server, config);
   registerEnvironmentTools(server, config);
+  registerOperationTools(server, config);
 
   return server;
 }

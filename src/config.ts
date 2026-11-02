@@ -83,6 +83,9 @@ const envSchema = z.object({
   // Chat panel (Phase 6). The key comes from Key Vault (anthropic-api-key,
   // prerequisite P9); without it, or without storage, chat is off.
   ANTHROPIC_API_KEY: z.string().optional().or(z.literal("")),
+  // platform-api's own service principal (cluster/platform-api.tf); set on
+  // each <app>-infra so environments grant it secret-write access (Phase 8).
+  ORCHESTRATOR_PRINCIPAL_ID: z.string().optional().or(z.literal("")),
   CHAT_MODEL: z.string().default("claude-sonnet-5"),
   CHAT_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
   CHAT_STORAGE_URL: z.string().url().optional().or(z.literal("")),

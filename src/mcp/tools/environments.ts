@@ -4,7 +4,7 @@ import type { Config } from "../../config.js";
 import { createEnvironment, deploy, destroyEnvironment, listApps, promote, updateService } from "../../environments.js";
 import { getServiceStatus } from "../../orchestrator.js";
 import { getJobActivity } from "../../activity.js";
-import { KNOWN_RESOURCES } from "../../types.js";
+import { KNOWN_RESOURCES, LOCATIONS } from "../../types.js";
 import { getJob, listJobs } from "../../jobs.js";
 import { jobStarted, json } from "./jobResponse.js";
 
@@ -30,10 +30,11 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
         appName,
         env: envName("Environment name, e.g. qa, staging."),
         imageFrom: envName("Copy the image from this existing environment (default ci).").optional(),
+        location: z.enum(LOCATIONS).optional().describe("Azure region for this environment (default: the app's region)."),
       },
     },
-    async ({ appName, env, imageFrom }) =>
-      jobStarted(await createEnvironment(config, { app: appName, env, imageFrom }), `Creating ${appName}-${env}`),
+    async ({ appName, env, imageFrom, location }) =>
+      jobStarted(await createEnvironment(config, { app: appName, env, imageFrom, location }), `Creating ${appName}-${env}`),
   );
 
   server.registerTool(
@@ -107,6 +108,10 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
       inputSchema: {
         appName,
         resources: z.array(z.enum(KNOWN_RESOURCES)).optional().describe("The complete new list of resource types."),
+        secrets: z
+          .array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/))
+          .optional()
+          .describe("The complete new list of named secrets (files /mnt/secrets/<name>; needs keyvault). Values: set_secret."),
         env: envName("With confirmRemove: the environment to delete them from.").optional(),
         confirmRemove: z
           .array(z.enum(KNOWN_RESOURCES))
@@ -114,9 +119,9 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
           .describe("Pending-removal types to delete now in env (their data is lost)."),
       },
     },
-    async ({ appName, resources, env, confirmRemove }) =>
+    async ({ appName, resources, secrets, env, confirmRemove }) =>
       jobStarted(
-        await updateService(config, { app: appName, resources, env, confirmRemove }),
+        await updateService(config, { app: appName, resources, secrets, env, confirmRemove }),
         confirmRemove?.length ? `Removing ${confirmRemove.join(", ")} from ${appName}-${env}` : `Updating ${appName}'s resources`,
       ),
   );

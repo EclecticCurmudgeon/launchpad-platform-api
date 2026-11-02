@@ -3,6 +3,8 @@ import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import {
   createRepoFromTemplate,
+  getExistingRepo,
+  getFileText,
   putFileContents,
   setRepoSecret,
   setRepoVariable,
@@ -10,11 +12,11 @@ import {
 } from "./github/templates.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
-import { ensureEnvDispatch, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
+import { ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
 import { infraRepoName, instanceName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
-import type { Descriptor, KnownResource, ScaffoldServiceInput } from "./types.js";
+import { SECRET_NAME, type Descriptor, type KnownResource, type ScaffoldServiceInput } from "./types.js";
 
 export { validateAppName };
 
@@ -29,21 +31,48 @@ export { validateAppName };
  * to <app>-src main, which runs wf-build-and-deploy. create-environment
  * waits for that exact image (the descriptor commit) to appear in ACR.
  */
-export function scaffoldService(config: Config, input: ScaffoldServiceInput): Job {
+export async function scaffoldService(config: Config, input: ScaffoldServiceInput): Promise<Job> {
   validateAppName(input.appName);
   const app = input.appName;
+  const secrets = [...new Set(input.secrets ?? [])].sort();
+  const badSecret = secrets.find((n) => !SECRET_NAME.test(n));
+  if (badSecret) throw new Error(`"${badSecret}" isn't a valid secret name (lowercase letters, digits, hyphens; up to 63).`);
+  if (secrets.length && !input.resources.includes("keyvault")) throw new Error("Named secrets need the keyvault resource; add keyvault too.");
+
+  // Resume (Phase 8 item 8.6): a half-finished scaffold (repos made, ci not
+  // created) is continued; a finished one is refused.
+  const octokit0 = createGithubClient(config);
+  const [srcExists, infraExists, envs] = await Promise.all([
+    getExistingRepo(octokit0, config.GITHUB_OWNER, sourceRepoName(app)),
+    getExistingRepo(octokit0, config.GITHUB_OWNER, infraRepoName(app)),
+    listEnvironments(config, app),
+  ]);
+  if (srcExists && infraExists && envs.some((e) => e.env === "ci")) {
+    throw new Error(`${app} is already scaffolded (repos and ci exist). Use update_service, deploy or create_environment; or decommission_service first.`);
+  }
 
   return startJob({ kind: "scaffold_service", app, env: "ci" }, async (ctx) => {
-    const descriptor: Descriptor = { app, resources: input.resources, port: input.port ?? 8080 };
+    const descriptor: Descriptor = {
+      app,
+      resources: input.resources,
+      port: input.port ?? 8080,
+      ...(secrets.length ? { secrets } : {}),
+    };
     const octokit = createGithubClient(config);
     const owner = config.GITHUB_OWNER;
     const src = sourceRepoName(app);
     const infra = infraRepoName(app);
+    if (srcExists || infraExists) ctx.step(`resuming an earlier scaffold of ${app}: reusing what exists`);
 
     // --- 1. Source repo ---
-    ctx.step(`creating ${src} from ${config.SOURCE_TEMPLATE_REPO}`);
-    const source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, src);
-    await waitForRepoReady(octokit, owner, src, source.defaultBranch);
+    let source = srcExists;
+    if (source) {
+      ctx.step(`${src} exists; re-applying its settings`);
+    } else {
+      ctx.step(`creating ${src} from ${config.SOURCE_TEMPLATE_REPO}`);
+      source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, src);
+      await waitForRepoReady(octokit, owner, src, source.defaultBranch);
+    }
     // Before anything triggers the repo's workflow: its first Azure login
     // needs this credential (and ensureFederatedCredentialForRepo waits for
     // it to propagate).
@@ -67,22 +96,35 @@ export function scaffoldService(config: Config, input: ScaffoldServiceInput): Jo
     await setRepoSecret(octokit, owner, src, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
 
     // This commit fills in the real descriptor and, being a push to main,
-    // starts the first build. Its SHA is the image tag ci deploys.
-    const { commitSha: imageTag } = await putFileContents(
-      octokit,
-      owner,
-      src,
-      "descriptor.yaml",
-      yaml.dump(descriptor, { noRefs: true }),
-      `Bootstrap ${app}: set descriptor (${descriptor.resources.join(", ") || "no resources"})`,
-      source.defaultBranch,
-    );
-    ctx.step(`descriptor committed; first build of ${src}:${imageTag} started`);
+    // starts the first build. Its SHA is the image tag ci deploys. On a
+    // resume with the same descriptor, main's head is that commit already.
+    const descriptorYaml = yaml.dump(descriptor, { noRefs: true });
+    let imageTag: string;
+    if ((await getFileText(octokit, owner, src, "descriptor.yaml")) === descriptorYaml) {
+      imageTag = (await octokit.repos.getBranch({ owner, repo: src, branch: source.defaultBranch })).data.commit.sha;
+      ctx.step(`descriptor already committed; ci will use ${src}:${imageTag}`);
+    } else {
+      ({ commitSha: imageTag } = await putFileContents(
+        octokit,
+        owner,
+        src,
+        "descriptor.yaml",
+        descriptorYaml,
+        `Bootstrap ${app}: set descriptor (${descriptor.resources.join(", ") || "no resources"})`,
+        source.defaultBranch,
+      ));
+      ctx.step(`descriptor committed; first build of ${src}:${imageTag} started`);
+    }
 
     // --- 2. Infra repo ---
-    ctx.step(`creating ${infra} from ${config.INFRA_TEMPLATE_REPO}`);
-    const infraRepo = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infra);
-    await waitForRepoReady(octokit, owner, infra, infraRepo.defaultBranch);
+    let infraRepo = infraExists;
+    if (infraRepo) {
+      ctx.step(`${infra} exists; re-applying its settings`);
+    } else {
+      ctx.step(`creating ${infra} from ${config.INFRA_TEMPLATE_REPO}`);
+      infraRepo = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infra);
+      await waitForRepoReady(octokit, owner, infra, infraRepo.defaultBranch);
+    }
     for (const [name, value] of Object.entries({
       APP_NAME: app,
       ACR_NAME: config.ACR_NAME,
@@ -95,6 +137,8 @@ export function scaffoldService(config: Config, input: ScaffoldServiceInput): Jo
       TF_STATE_CONTAINER: config.TF_STATE_CONTAINER,
       MODULE_READER_APP_ID: config.MODULE_READER_APP_ID,
       GITOPS_WRITER_APP_ID: config.GITOPS_WRITER_APP_ID,
+      // The app's default region for every environment (Phase 8 item 8.4).
+      ...(input.location ? { APP_LOCATION: input.location } : {}),
     })) {
       await setRepoVariable(octokit, owner, infra, name, value);
     }
@@ -112,13 +156,11 @@ export function scaffoldService(config: Config, input: ScaffoldServiceInput): Jo
     if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access set up (descriptor changes update ci)");
 
     // --- 3. The ci environment ---
-    await runInfraWorkflow(config, ctx, app, "create-environment.yml", {
+    await runInfraWorkflow(config, ctx, app, "create-environment.yml", environmentInputs(descriptor, {
       env: "ci",
-      resources: descriptor.resources.join(","),
-      port: String(descriptor.port),
       image_tag: imageTag,
       image_from: "",
-    });
+    }));
 
     return {
       appName: app,

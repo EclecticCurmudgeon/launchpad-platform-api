@@ -19,7 +19,10 @@ export async function chatTools(config: Config): Promise<Anthropic.Tool[]> {
   const client = new Client({ name: "launchpad-chat", version: "1.0.0" });
   await client.connect(clientSide);
   try {
-    const { tools } = await client.listTools();
+    const { tools: all } = await client.listTools();
+    // Never through Claude: secret values (set_secret) and anything not an
+    // operation the chat drafts for the user.
+    const tools = all.filter((t) => t.name !== "set_secret");
     // Sorted, so the request prefix (and the prompt cache) stays stable.
     cached = tools
       .map((t) => ({

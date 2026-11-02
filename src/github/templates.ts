@@ -55,6 +55,26 @@ export async function createRepoFromTemplate(
 }
 
 /**
+ * An existing repo in the same shape as createRepoFromTemplate's result, or
+ * undefined if it doesn't exist (scaffold resume, Phase 8 item 8.6).
+ */
+export async function getExistingRepo(octokit: Octokit, owner: string, name: string): Promise<CreatedRepo | undefined> {
+  try {
+    const { data } = await octokit.repos.get({ owner, repo: name });
+    return {
+      htmlUrl: data.html_url,
+      defaultBranch: data.default_branch ?? "main",
+      repoId: data.id,
+      ownerId: data.owner.id,
+      ownerLogin: data.owner.login,
+    };
+  } catch (err: any) {
+    if (err?.status === 404) return undefined;
+    throw err;
+  }
+}
+
+/**
  * Waits for a just-created from-template repo to actually be populated.
  * `createUsingTemplate` returns as soon as the repo object exists, but
  * GitHub copies the template's files and creates the initial commit/branch

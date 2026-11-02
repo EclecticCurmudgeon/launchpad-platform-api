@@ -15,7 +15,7 @@ import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { confirmRemoval, resourceDiff, sameResources, wantedResources } from "./resourceChanges.js";
 import { startJob, type Job, type JobContext } from "./jobs.js";
 import { infraRepoName, instanceName, sourceRepoName, validateAppName, validateEnvName } from "./naming.js";
-import { KNOWN_RESOURCES, type Descriptor, type KnownResource } from "./types.js";
+import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } from "./types.js";
 
 // Environment operations (Phase 3, launchpad-platform-infra
 // docs/architecture/10-phase3-plan.md). Each one dispatches a workflow in
@@ -39,6 +39,8 @@ export interface EnvironmentSummary {
   resources?: KnownResource[];
   /** Applied but no longer wanted; removed only with update_service confirmRemove. */
   pendingRemoval?: KnownResource[];
+  /** Named secrets applied in this environment (instance.yaml). */
+  secrets?: string[];
   namespace?: string;
 }
 
@@ -70,6 +72,7 @@ export async function listEnvironments(config: Config, app: string): Promise<Env
         image: img ? `${img.repository}:${img.tag}` : undefined,
         resources: instance?.resources,
         ...(instance?.pendingRemoval?.length ? { pendingRemoval: instance.pendingRemoval } : {}),
+        ...(instance?.secrets?.length ? { secrets: instance.secrets } : {}),
         namespace: instance?.namespace,
       };
     }),
@@ -82,7 +85,21 @@ export async function readDescriptor(config: Config, app: string, ref?: string):
   const text = await getFileText(octokit, config.GITHUB_OWNER, sourceRepoName(app), "descriptor.yaml", ref);
   if (!text) throw new Error(`${sourceRepoName(app)}/descriptor.yaml not found${ref ? ` at ${ref}` : ""}; is "${app}" scaffolded?`);
   const d = yaml.load(text) as Partial<Descriptor>;
-  return { app, resources: (d.resources ?? []) as KnownResource[], port: d.port ?? 8080 };
+  return { app, resources: (d.resources ?? []) as KnownResource[], port: d.port ?? 8080, secrets: d.secrets ?? [] };
+}
+
+/**
+ * create-environment inputs from a descriptor. secret_names only when the
+ * app declares secrets: an <app>-infra caller from before v0.8.0 doesn't
+ * accept that input, and GitHub rejects unknown inputs.
+ */
+export function environmentInputs(descriptor: Descriptor, extra: Record<string, string>): Record<string, string> {
+  return {
+    resources: descriptor.resources.join(","),
+    port: String(descriptor.port),
+    ...(descriptor.secrets?.length ? { secret_names: descriptor.secrets.join(",") } : {}),
+    ...extra,
+  };
 }
 
 /** Dispatches a workflow in <app>-infra and waits for it, recording the run on the job. */
@@ -114,7 +131,7 @@ export async function runInfraWorkflow(
  */
 export async function createEnvironment(
   config: Config,
-  input: { app: string; env: string; imageFrom?: string; imageTag?: string },
+  input: { app: string; env: string; imageFrom?: string; imageTag?: string; location?: string },
 ): Promise<Job> {
   validateAppName(input.app);
   validateEnvName(input.env);
@@ -128,13 +145,12 @@ export async function createEnvironment(
     }
   }
   return startJob({ kind: "create_environment", app: input.app, env: input.env }, async (ctx) => {
-    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", {
+    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", environmentInputs(descriptor, {
       env: input.env,
-      resources: descriptor.resources.join(","),
-      port: String(descriptor.port),
       image_tag: input.imageTag ?? "",
       image_from: imageFrom,
-    });
+      ...(input.location ? { location: input.location } : {}),
+    }));
     return { app: input.app, env: input.env, url: `https://${instanceName(input.app, input.env)}.${BASE_DOMAIN}` };
   });
 }
@@ -165,13 +181,11 @@ export async function promote(config: Config, input: { app: string; from: string
     // with that build and that build's resource types.
     return startJob({ kind: "promote", app: input.app, env: input.to }, async (ctx) => {
       ctx.step(`${input.app}-${input.to} doesn't exist yet; creating it with ${input.from}'s image ${tag}`);
-      await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", {
+      await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", environmentInputs(descriptor, {
         env: input.to,
-        resources: descriptor.resources.join(","),
-        port: String(descriptor.port),
         image_tag: "",
         image_from: input.from,
-      });
+      }));
       return {
         app: input.app, from: input.from, to: input.to, image: tag, created: true,
         url: `https://${instanceName(input.app, input.to)}.${BASE_DOMAIN}`,
@@ -179,7 +193,8 @@ export async function promote(config: Config, input: { app: string; from: string
     });
   }
   const have = wantedResources(to);
-  const changes = !sameResources(descriptor.resources, have);
+  // Named secrets need the target vault's placeholders too.
+  const changes = !sameResources(descriptor.resources, have) || !sameResources(descriptor.secrets ?? [], to.secrets ?? []);
   return startJob({ kind: "promote", app: input.app, env: input.to }, async (ctx) => {
     if (!changes) {
       await runInfraWorkflow(config, ctx, input.app, "promote.yml", { from: input.from, to: input.to });
@@ -187,13 +202,11 @@ export async function promote(config: Config, input: { app: string; from: string
     }
     const { added, removed } = resourceDiff(have, descriptor.resources);
     ctx.step(`image ${tag} changes ${input.app}-${input.to}'s resources: +[${added.join(", ")}] -[${removed.join(", ")}]`);
-    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", {
+    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", environmentInputs(descriptor, {
       env: input.to,
-      resources: descriptor.resources.join(","),
-      port: String(descriptor.port),
       image_tag: "",
       image_from: input.from,
-    });
+    }));
     return {
       app: input.app,
       from: input.from,
@@ -209,14 +222,20 @@ export async function promote(config: Config, input: { app: string; from: string
 }
 
 /**
- * Gives an app's repos what a descriptor-driven ci update needs: the
- * env-dispatcher app id + key on <app>-src, and <app>-infra on the app's
- * installation. Idempotent; a no-op without the app (prerequisite P10).
+ * Gives an app's repos what the platform's newer features need, idempotently:
+ * platform-api's identity on <app>-infra (PLATFORM_API_PRINCIPAL_ID, so
+ * environments grant it secret-write access: set_secret), and for a
+ * descriptor-driven ci update the env-dispatcher app id + key on <app>-src
+ * and <app>-infra on the app's installation (no-op without the app, P10).
+ * Returns whether the env-dispatcher part was set up.
  */
 export async function ensureEnvDispatch(config: Config, app: string): Promise<boolean> {
-  if (!config.envDispatcher) return false;
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
+  if (config.ORCHESTRATOR_PRINCIPAL_ID) {
+    await setRepoVariable(octokit, owner, infraRepoName(app), "PLATFORM_API_PRINCIPAL_ID", config.ORCHESTRATOR_PRINCIPAL_ID);
+  }
+  if (!config.envDispatcher) return false;
   await setRepoVariable(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
   await setRepoSecret(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
   await addRepoToAppInstallation(octokit, config.envDispatcher, owner, infraRepoName(app));
@@ -229,34 +248,49 @@ export async function ensureEnvDispatch(config: Config, app: string): Promise<bo
  */
 export async function updateService(
   config: Config,
-  input: { app: string; resources?: string[]; env?: string; confirmRemove?: string[] },
+  input: { app: string; resources?: string[]; secrets?: string[]; env?: string; confirmRemove?: string[] },
 ): Promise<Job> {
   validateAppName(input.app);
   const confirming = (input.confirmRemove?.length ?? 0) > 0;
-  if (confirming === (input.resources !== undefined)) {
-    throw new Error("Give either resources (change the app's resource types) or env + confirmRemove (delete pending ones), not both.");
+  const changing = input.resources !== undefined || input.secrets !== undefined;
+  if (confirming === changing) {
+    throw new Error("Give either resources and/or secrets (change what the app declares) or env + confirmRemove (delete pending ones), not both.");
   }
-  return confirming ? confirmPendingRemoval(config, input.app, input.env, input.confirmRemove!) : changeResources(config, input.app, input.resources!);
+  return confirming
+    ? confirmPendingRemoval(config, input.app, input.env, input.confirmRemove!)
+    : changeResources(config, input.app, input.resources, input.secrets);
 }
 
-async function changeResources(config: Config, app: string, resources: string[]): Promise<Job> {
+async function changeResources(config: Config, app: string, resourcesIn?: string[], secretsIn?: string[]): Promise<Job> {
+  const current = await readDescriptor(config, app);
+  const resources = resourcesIn ?? current.resources;
   const unknown = resources.filter((r) => !(KNOWN_RESOURCES as readonly string[]).includes(r));
   if (unknown.length) throw new Error(`Unknown resource type(s) ${unknown.join(", ")}; supported: ${KNOWN_RESOURCES.join(", ")}.`);
-  const current = await readDescriptor(config, app);
+  const secrets = [...new Set(secretsIn ?? current.secrets ?? [])].sort();
+  const badSecret = secrets.find((n) => !SECRET_NAME.test(n));
+  if (badSecret) throw new Error(`"${badSecret}" isn't a valid secret name (lowercase letters, digits, hyphens; up to 63).`);
   const wanted = [...new Set(resources)].sort() as KnownResource[];
-  if (sameResources(current.resources, wanted)) throw new Error(`${app} already declares [${wanted.join(", ")}].`);
+  if (secrets.length && !wanted.includes("keyvault")) throw new Error("Named secrets need the keyvault resource; add keyvault too.");
+  if (sameResources(current.resources, wanted) && sameResources(current.secrets ?? [], secrets)) {
+    throw new Error(`${app} already declares resources [${wanted.join(", ")}] and secrets [${secrets.join(", ")}].`);
+  }
   const { added, removed } = resourceDiff(current.resources, wanted);
+  const secretDiff = resourceDiff(current.secrets ?? [], secrets);
   return startJob({ kind: "update_service", app, env: "ci" }, async (ctx) => {
     if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access ensured for this app");
     const octokit = createGithubClient(config);
     const owner = config.GITHUB_OWNER;
     const src = sourceRepoName(app);
     const text = await getFileText(octokit, owner, src, "descriptor.yaml");
-    const doc = { ...((text ? yaml.load(text) : {}) as object), app, resources: wanted };
+    const doc: Record<string, unknown> = { ...((text ? yaml.load(text) : {}) as object), app, resources: wanted };
+    if (secrets.length) doc.secrets = secrets;
+    else delete doc.secrets;
     const committedAt = new Date(Date.now() - 5000).toISOString();
     const { commitSha } = await putFileContents(
       octokit, owner, src, "descriptor.yaml", yaml.dump(doc, { noRefs: true }),
-      `Resources: +[${added.join(", ")}] -[${removed.join(", ")}] (update_service)`,
+      `Resources: +[${added.join(", ")}] -[${removed.join(", ")}]` +
+        (secretDiff.added.length || secretDiff.removed.length ? `; secrets: +[${secretDiff.added.join(", ")}] -[${secretDiff.removed.join(", ")}]` : "") +
+        " (update_service)",
     );
     ctx.step(`descriptor committed (${commitSha}); its build updates ci`);
     const build = await waitForRunOfCommit(config, ctx, src, commitSha);
@@ -267,6 +301,7 @@ async function changeResources(config: Config, app: string, resources: string[])
       image: commitSha,
       added,
       pendingRemoval: removed,
+      ...(secretDiff.added.length || secretDiff.removed.length ? { secretsAdded: secretDiff.added, secretsRemoved: secretDiff.removed } : {}),
       next:
         (removed.length
           ? `ci keeps ${removed.join(", ")} until you confirm: update_service env "ci" confirmRemove [${removed.map((r) => `"${r}"`).join(", ")}] (deletes their data). `
@@ -310,14 +345,13 @@ async function confirmPendingRemoval(config: Config, app: string, env: string | 
   const descriptor = await readDescriptor(config, app, tag);
   return startJob({ kind: "update_service", app, env }, async (ctx) => {
     ctx.step(`${name} is Synced/Healthy on ${tag}; removing ${confirm.join(", ")} (their data is deleted)`);
-    await runInfraWorkflow(config, ctx, app, "create-environment.yml", {
+    await runInfraWorkflow(config, ctx, app, "create-environment.yml", environmentInputs(descriptor, {
       env,
       resources: resources.join(","),
-      port: String(descriptor.port),
       image_tag: "",
       image_from: env,
       confirm_remove: confirm.join(","),
-    });
+    }));
     return { app, env, removed: confirm, resources };
   });
 }
