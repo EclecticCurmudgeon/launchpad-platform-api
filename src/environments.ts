@@ -145,6 +145,8 @@ export async function createEnvironment(
     }
   }
   return startJob({ kind: "create_environment", app: input.app, env: input.env }, async (ctx) => {
+    // Repo settings newer features need (e.g. secret-write access for this API).
+    await ensureEnvDispatch(config, input.app);
     await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", environmentInputs(descriptor, {
       env: input.env,
       image_tag: input.imageTag ?? "",
