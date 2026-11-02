@@ -27,3 +27,11 @@ test("user sign-in is off when no portal client is configured", () => {
   const off = { allowedClients: ["agent"], allowedUsers: ["me"] };
   assert.ok("denied" in authorizeClaims({ appid: "portal", scp: "Platform.Operate", oid: "me" }, off));
 });
+
+test("a member of the platform admins group is allowed", () => {
+  const groupPolicy = { ...policy, allowedGroups: ["admins"] };
+  const ok = authorizeClaims({ appid: "portal", scp: "Platform.Operate", oid: "her", groups: ["other", "admins"], upn: "h@x" }, groupPolicy);
+  assert.deepEqual(ok, { kind: "user", appId: "portal", oid: "her", name: "h@x" });
+  assert.ok("denied" in authorizeClaims({ appid: "portal", scp: "Platform.Operate", oid: "her", groups: ["other"] }, groupPolicy));
+  assert.ok("denied" in authorizeClaims({ appid: "portal", scp: "Platform.Operate", oid: "her" }, groupPolicy));
+});

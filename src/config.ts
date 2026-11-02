@@ -86,6 +86,12 @@ const envSchema = z.object({
   // platform-api's own service principal (cluster/platform-api.tf); set on
   // each <app>-infra so environments grant it secret-write access (Phase 8).
   ORCHESTRATOR_PRINCIPAL_ID: z.string().optional().or(z.literal("")),
+  // Members of this Entra group (platform admins, prerequisite P11) may use
+  // the API from the portal, like the users above.
+  PLATFORM_API_ALLOWED_GROUPS: z
+    .string()
+    .optional()
+    .transform((s) => (s ?? "").split(",").map((v) => v.trim()).filter(Boolean)),
   CHAT_MODEL: z.string().default("claude-sonnet-5"),
   CHAT_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
   CHAT_STORAGE_URL: z.string().url().optional().or(z.literal("")),

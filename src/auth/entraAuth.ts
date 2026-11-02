@@ -58,6 +58,7 @@ export function createEntraAuthMiddleware(config: Config) {
         allowedClients: config.PLATFORM_API_ALLOWED_CLIENTS,
         portalClientId: config.PORTAL_CLIENT_ID || undefined,
         allowedUsers: config.PLATFORM_API_ALLOWED_USERS,
+        allowedGroups: config.PLATFORM_API_ALLOWED_GROUPS,
       });
       if ("denied" in caller) {
         log.warn("rejected token", { reason: caller.denied });

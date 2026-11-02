@@ -237,6 +237,22 @@ export async function ensureEnvDispatch(config: Config, app: string): Promise<bo
   if (config.ORCHESTRATOR_PRINCIPAL_ID) {
     await setRepoVariable(octokit, owner, infraRepoName(app), "PLATFORM_API_PRINCIPAL_ID", config.ORCHESTRATOR_PRINCIPAL_ID);
   }
+  // Platform admins' GitHub logins (variable PLATFORM_GITHUB_COLLABORATORS on
+  // launchpad-platform-infra, a JSON list kept by add-platform-admin.sh) get
+  // write access to the app's repos; an existing collaborator or pending
+  // invitation is left as is.
+  let collaborators: string[] = [];
+  try {
+    const { data } = await octokit.actions.getRepoVariable({ owner, repo: "launchpad-platform-infra", name: "PLATFORM_GITHUB_COLLABORATORS" });
+    collaborators = (JSON.parse(data.value) as unknown[]).map(String).filter((l) => /^[A-Za-z0-9-]+$/.test(l));
+  } catch (err: any) {
+    if (err?.status !== 404) throw err;
+  }
+  for (const login of collaborators) {
+    for (const repo of [sourceRepoName(app), infraRepoName(app)]) {
+      await octokit.repos.addCollaborator({ owner, repo, username: login, permission: "push" });
+    }
+  }
   if (!config.envDispatcher) return false;
   await setRepoVariable(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
   await setRepoSecret(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
