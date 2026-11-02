@@ -67,7 +67,7 @@ jobs:
         id: gitops-token
         uses: actions/create-github-app-token@v3
         with:
-          client-id: ${{ vars.GITOPS_WRITER_APP_ID }}
+          app-id: ${{ vars.GITOPS_WRITER_APP_ID }}
           private-key: ${{ secrets.GITOPS_WRITER_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: launchpad-gitops
