@@ -317,6 +317,7 @@ export function App() {
   const [expired, setExpired] = useState(false);
   const [selectedJob, setSelectedJob] = useState<string>();
   const [chat, setChat] = useState<{ enabled: boolean; model?: string }>({ enabled: false });
+  const [me, setMe] = useState<string>();
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof SessionExpiredError) setExpired(true);
@@ -338,6 +339,11 @@ export function App() {
   useEffect(() => {
     listTools().then(setTools, fail);
     chatStatus().then(setChat, () => setChat({ enabled: false }));
+    // Who's signed in (oauth2-proxy's own endpoint; same origin).
+    fetch("/oauth2/userinfo", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : undefined))
+      .then((u) => u && setMe(u.preferredUsername || u.email || u.user))
+      .catch(() => undefined);
     void reloadApps();
   }, [reloadApps, fail]);
 
@@ -389,6 +395,19 @@ export function App() {
             {p === "apps" ? "Apps" : p === "run" ? "Run" : p === "jobs" ? "Jobs" : "Chat"}
           </button>
         ))}
+        <span className="session">
+          {me && <small className="desc">{me}</small>}
+          {/* Ends the portal session, then the Entra one, then comes back here
+              (so a different account can sign in). */}
+          <a
+            className="signout"
+            href={`/oauth2/sign_out?rd=${encodeURIComponent(
+              `https://login.microsoftonline.com/common/oauth2/v2.0/logout?post_logout_redirect_uri=${encodeURIComponent(`${window.location.origin}/`)}`,
+            )}`}
+          >
+            Sign out
+          </a>
+        </span>
       </nav>
       {expired && (
         <p className="error">

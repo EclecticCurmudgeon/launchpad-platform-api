@@ -108,3 +108,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .form.settings { max-width: 900px; }
 .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: end; margin-bottom: 8px; }
 textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--fg); }
+/* Signed-in user and Sign out */
+.session { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+a.signout { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; text-decoration: none; color: var(--fg); background: var(--card); }
+a.signout:hover { border-color: var(--accent); }

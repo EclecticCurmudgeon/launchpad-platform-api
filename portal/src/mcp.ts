@@ -27,6 +27,10 @@ export class SessionExpiredError extends Error {
   }
 }
 
+/** Signed in, but not a platform admin (the API answered 403). */
+export const NOT_ALLOWED =
+  "You're signed in, but this account isn't allowed to use the platform: it needs to be in the Entra group launchpad-platform-admins. Ask a platform admin to add you, then use Sign out and sign in again.";
+
 const PROTOCOL_VERSION = "2025-06-18";
 let sessionId: string | undefined;
 let initializing: Promise<void> | undefined;
@@ -76,6 +80,7 @@ async function initialize(): Promise<void> {
     method: "initialize",
     params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "launchpad-portal", version: "0.1.0" } },
   });
+  if (res.status === 403) throw new Error(NOT_ALLOWED);
   if (!res.ok) throw new Error(`Connecting to the platform API failed (HTTP ${res.status}).`);
   sessionId = res.headers.get("mcp-session-id") ?? undefined;
   const msg = await readMessage(res, id);
@@ -98,6 +103,7 @@ async function request(method: string, params: object, retried = false): Promise
     sessionId = undefined;
     return request(method, params, true);
   }
+  if (res.status === 403) throw new Error(NOT_ALLOWED);
   if (!res.ok) throw new Error(`The platform API answered HTTP ${res.status}.`);
   const msg = await readMessage(res, id);
   if (msg.error) throw new Error(msg.error.message);
