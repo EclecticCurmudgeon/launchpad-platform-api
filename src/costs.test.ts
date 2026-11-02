@@ -15,11 +15,13 @@ test("costs are grouped into platform, app environments and other, with month-to
   ];
   const r = summarizeCosts(cols, rows, ["launchpad-rg"], "now");
   assert.equal(r.latestDay, "2026-11-02");
-  assert.equal(r.platform.monthToDate, 6.33);
-  assert.equal(r.platform.latestDay, 5.33);
+  assert.equal(r.platform.monthToDate, 6.383);
+  assert.equal(r.platform.latestDay, 5.383);
   assert.deepEqual(
     r.environments.map((e) => [e.app, e.env, e.monthToDate, e.latestDay]),
     [["orders-service", "ci", 0.75, 0.25], ["my-multi-part-app", "qa", 0.1, 0.1]],
   );
-  assert.deepEqual(r.other.map((o) => o.resourceGroup), ["launchpad-tfstate"]);
+  // launchpad-* groups (e.g. Terraform state) are the platform's, never an app environment.
+  assert.deepEqual(r.other, []);
+  assert.ok(r.platform.resourceGroups.some((g) => g.resourceGroup === "launchpad-tfstate"));
 });

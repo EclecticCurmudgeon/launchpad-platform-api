@@ -27,7 +27,8 @@ export interface CostReport {
 }
 
 const ENV_RG = /^(.+)-([a-z][a-z0-9]{1,7})-rg$/;
-const round = (n: number) => Math.round(n * 100) / 100;
+// Four decimals: an idle environment costs fractions of a cent a day.
+const round = (n: number) => Math.round(n * 10000) / 10000;
 
 /** Pure: Cost Management query rows -> the report (unit-tested). */
 export function summarizeCosts(
@@ -56,7 +57,9 @@ export function summarizeCosts(
     return { resourceGroup: rg, monthToDate: round([...days.values()].reduce((a, b) => a + b, 0)), latestDay: round(days.get(latest) ?? 0) };
   };
   const platformSet = new Set(platformRgs.map((r) => r.toLowerCase()));
-  const isPlatform = (rg: string) => platformSet.has(rg) || rg.startsWith("mc_launchpad-rg_");
+  // App names can't start with launchpad- (scaffold refuses them), so every
+  // launchpad-* group (cluster, Terraform state, ...) is the platform's.
+  const isPlatform = (rg: string) => platformSet.has(rg) || rg.startsWith("launchpad-") || rg.startsWith("mc_launchpad-rg_");
   const platform = [...byRg.keys()].filter(isPlatform).map(line);
   const environments: CostReport["environments"] = [];
   const other: CostLine[] = [];

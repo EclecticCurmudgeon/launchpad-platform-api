@@ -55,7 +55,10 @@ interface CostReport {
   environments: Array<{ app: string; env: string; monthToDate: number; latestDay: number }>;
 }
 
-const money = (n: number, cur: string) => new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 2 }).format(n);
+const money = (n: number, cur: string) => {
+  const f = (x: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 2 }).format(x);
+  return n > 0 && n < 0.005 ? `< ${f(0.01)}` : f(n);
+};
 
 function AppsPage(props: {
   apps: AppStatus[] | undefined;
