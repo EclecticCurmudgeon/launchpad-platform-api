@@ -3,6 +3,7 @@ import { callTool, listTools, SessionExpiredError, type Tool } from "./mcp";
 import { SchemaForm } from "./SchemaForm";
 import { ChatPage } from "./ChatPage";
 import { Activity } from "./Activity";
+import { EnvironmentPanel } from "./EnvironmentPanel";
 import { chatStatus } from "./chat";
 
 // Three pages: Apps (what's deployed, live), Run (a form per tool), Jobs
@@ -47,12 +48,30 @@ function Health({ live }: { live?: EnvStatus["live"] }) {
   return <span className={`pill ${ok ? "ok" : "warn"}`}>{`${live.syncStatus} / ${live.healthStatus}`}</span>;
 }
 
+interface CostReport {
+  currency: string;
+  latestDay?: string;
+  platform: { monthToDate: number; latestDay: number };
+  environments: Array<{ app: string; env: string; monthToDate: number; latestDay: number }>;
+}
+
+const money = (n: number, cur: string) => new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: 2 }).format(n);
+
 function AppsPage(props: {
   apps: AppStatus[] | undefined;
   loading: boolean;
   reload: () => void;
   open: (tool: string, values: Values, note?: string) => void;
+  openJob: (jobId: string) => void;
 }) {
+  const [costs, setCosts] = useState<CostReport>();
+  const [costError, setCostError] = useState<string>();
+  const [panel, setPanel] = useState<{ app: string; env: EnvStatus }>();
+  useEffect(() => {
+    callTool("get_costs", {}).then(setCosts, (e) => setCostError((e as Error).message));
+  }, []);
+  const costOf = (app: string, env: string) => costs?.environments.find((c) => c.app === app && c.env === env);
+
   if (!props.apps) return <p>{props.loading ? "Loading…" : "No data."}</p>;
   return (
     <div>
@@ -61,7 +80,31 @@ function AppsPage(props: {
           {props.loading ? "Refreshing…" : "Refresh"}
         </button>
         <button onClick={() => props.open("scaffold_service", {})}>New app</button>
+        <span className="cost-summary">
+          {costs ? (
+            <>
+              Platform: <strong>{money(costs.platform.latestDay, costs.currency)}</strong> on {costs.latestDay ?? "the latest day"},{" "}
+              <strong>{money(costs.platform.monthToDate, costs.currency)}</strong> this month{" "}
+              <small className="desc">(Azure cost data, ~1 day behind)</small>
+            </>
+          ) : costError ? (
+            <small className="desc">Costs unavailable: {costError}</small>
+          ) : (
+            <small className="desc">Loading costs…</small>
+          )}
+        </span>
       </div>
+      {panel && (
+        <EnvironmentPanel
+          key={`${panel.app}-${panel.env.env}`}
+          app={panel.app}
+          env={panel.env.env}
+          url={panel.env.url}
+          argocdUrl={panel.env.argocdUrl}
+          onClose={() => setPanel(undefined)}
+          onJob={props.openJob}
+        />
+      )}
       {props.apps.length === 0 && <p>No apps yet.</p>}
       {props.apps.map((a) => (
         <section key={a.appName} className="card">
@@ -96,6 +139,7 @@ function AppsPage(props: {
                   <th>Health</th>
                   <th>Image</th>
                   <th>Resources</th>
+                  <th>Cost</th>
                   <th></th>
                 </tr>
               </thead>
@@ -125,7 +169,20 @@ function AppsPage(props: {
                       {(e.resources ?? []).filter((r) => !e.pendingRemoval?.includes(r)).join(", ") || "—"}
                       {e.pendingRemoval?.length ? <span className="pill warn">pending removal: {e.pendingRemoval.join(", ")}</span> : null}
                     </td>
+                    <td className="num">
+                      {(() => {
+                        const c = costOf(a.appName, e.env);
+                        return c && costs ? (
+                          <span title="latest day / month to date">
+                            {money(c.latestDay, costs.currency)} / {money(c.monthToDate, costs.currency)}
+                          </span>
+                        ) : (
+                          <small className="desc">—</small>
+                        );
+                      })()}
+                    </td>
                     <td className="actions">
+                      <button onClick={() => setPanel({ app: a.appName, env: e })}>Details</button>
                       <button onClick={() => props.open("promote", { appName: a.appName, from: e.env })}>Promote from here</button>
                       {e.pendingRemoval?.length ? (
                         <button onClick={() => props.open("update_service", { appName: a.appName, env: e.env, confirmRemove: e.pendingRemoval })}>
@@ -339,7 +396,18 @@ export function App() {
         </p>
       )}
       <main>
-        {page === "apps" && <AppsPage apps={apps} loading={loadingApps} reload={reloadApps} open={open} />}
+        {page === "apps" && (
+          <AppsPage
+            apps={apps}
+            loading={loadingApps}
+            reload={reloadApps}
+            open={open}
+            openJob={(id) => {
+              setSelectedJob(id);
+              setPage("jobs");
+            }}
+          />
+        )}
         {page === "run" && (
           <div>
             <label className="field">

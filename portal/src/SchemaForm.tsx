@@ -87,6 +87,25 @@ function Field(props: {
       </label>
     );
   }
+  if (s.type === "array" && s.items && !s.items.enum) {
+    // A list of plain strings (e.g. secret names): comma-separated.
+    const v = (props.value as string[] | undefined) ?? [];
+    return (
+      <label className="field">
+        {label}
+        <input
+          type="text"
+          value={v.join(", ")}
+          placeholder="comma-separated"
+          onChange={(e) => {
+            const list = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
+            props.onChange(list.length ? list : undefined);
+          }}
+        />
+        {help && <small>{help}</small>}
+      </label>
+    );
+  }
   const numeric = s.type === "number" || s.type === "integer";
   const listId = props.suggestions?.length ? `dl-${props.name}` : undefined;
   return (
