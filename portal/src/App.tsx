@@ -42,8 +42,17 @@ const RUN_ORDER = ["deploy", "promote", "create_environment", "update_service", 
 
 const shortImage = (image?: string) => image?.split(":").pop()?.slice(0, 7) ?? "—";
 
-function Health({ live }: { live?: EnvStatus["live"] }) {
-  if (!live) return <span className="pill unknown">unknown</span>;
+function Health({ live, job, openJob }: { live?: EnvStatus["live"]; job?: JobSummary; openJob: (id: string) => void }) {
+  // No live status yet: the environment's deployment record exists but ArgoCD
+  // hasn't created its Application (it polls Git every ~3 minutes), or a job
+  // is still working on it.
+  if (!live && job)
+    return (
+      <button className="link pill unknown" onClick={() => openJob(job.jobId)} title="A job is still working on this environment">
+        {job.kind === "scaffold_service" ? "creating…" : "updating…"} view job
+      </button>
+    );
+  if (!live) return <span className="pill unknown" title="ArgoCD picks up a new environment within about 3 minutes">waiting for ArgoCD</span>;
   const ok = live.syncStatus === "Synced" && live.healthStatus === "Healthy";
   return <span className={`pill ${ok ? "ok" : "warn"}`}>{`${live.syncStatus} / ${live.healthStatus}`}</span>;
 }
@@ -74,6 +83,26 @@ function AppsPage(props: {
     callTool("get_costs", {}).then(setCosts, (e) => setCostError((e as Error).message));
   }, []);
   const costOf = (app: string, env: string) => costs?.environments.find((c) => c.app === app && c.env === env);
+  // Running jobs, so an app or environment that's still being built says so
+  // instead of looking broken (no card, "unknown" health, a dead link).
+  const [running, setRunning] = useState<JobSummary[]>([]);
+  useEffect(() => {
+    let stop = false;
+    const tick = () =>
+      callTool("get_job", {}).then(
+        (list: JobSummary[]) => !stop && setRunning(list.filter((j) => j.status === "running")),
+        () => undefined,
+      );
+    void tick();
+    const timer = setInterval(tick, 15_000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, []);
+  const jobFor = (app: string, env?: string) => running.find((j) => j.app === app && (!env || !j.env || j.env === env));
+  const known = new Set(props.apps?.map((a) => a.appName));
+  const creating = running.filter((j) => j.kind === "scaffold_service" && !known.has(j.app));
 
   if (!props.apps) return <p>{props.loading ? "Loading…" : "No data."}</p>;
   return (
@@ -108,7 +137,20 @@ function AppsPage(props: {
           onJob={props.openJob}
         />
       )}
-      {props.apps.length === 0 && <p>No apps yet.</p>}
+      {creating.map((j) => (
+        <section key={j.jobId} className="card">
+          <header>
+            <div>
+              <h2>{j.app}</h2>
+              <small className="desc">Being created (about 10 minutes). It appears here with its environment once deployed.</small>
+            </div>
+            <span className="actions">
+              <button onClick={() => props.openJob(j.jobId)}>View job</button>
+            </span>
+          </header>
+        </section>
+      ))}
+      {props.apps.length === 0 && creating.length === 0 && <p>No apps yet.</p>}
       {props.apps.map((a) => (
         <section key={a.appName} className="card">
           <header>
@@ -153,7 +195,7 @@ function AppsPage(props: {
                       <a href={e.url} target="_blank" rel="noreferrer">
                         {e.env}
                       </a>
-                      {e.argocdUrl && (
+                      {e.argocdUrl && e.live && (
                         <>
                           {" "}
                           <a href={e.argocdUrl} target="_blank" rel="noreferrer" className="argo" title={`Open ${a.appName}-${e.env} in ArgoCD`}>
@@ -163,7 +205,7 @@ function AppsPage(props: {
                       )}
                     </td>
                     <td>
-                      <Health live={e.live} />
+                      <Health live={e.live} job={jobFor(a.appName, e.env)} openJob={props.openJob} />
                     </td>
                     <td>
                       <code>{shortImage(e.image)}</code>
@@ -179,8 +221,12 @@ function AppsPage(props: {
                           <span title="latest day / month to date">
                             {money(c.latestDay, costs.currency)} / {money(c.monthToDate, costs.currency)}
                           </span>
+                        ) : costs ? (
+                          <small className="desc" title="Azure reports costs about a day late; new environments show up the day after they're created">
+                            no data yet
+                          </small>
                         ) : (
-                          <small className="desc">—</small>
+                          <small className="desc">{costError ? "—" : "…"}</small>
                         );
                       })()}
                     </td>

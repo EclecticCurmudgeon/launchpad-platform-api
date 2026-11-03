@@ -72,6 +72,7 @@ pre { background: var(--card); border: 1px solid var(--line); padding: 12px; bor
 .chat-item.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 button.link { border: none; background: none; text-align: left; padding: 4px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.link.muted { color: var(--muted); }
+button.link.pill { border: 1px solid currentColor; padding: 1px 8px; cursor: pointer; }
 .chat-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .messages { display: flex; flex-direction: column; gap: 10px; }
 .bubble { white-space: pre-wrap; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); max-width: 85%; overflow-wrap: anywhere; }
