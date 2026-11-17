@@ -5,12 +5,22 @@ import { addRepoToAppInstallation } from "./github/appInstallation.js";
 import {
   dispatchWorkflowAndGetRunId,
   getFileText,
-  listDirectoryFiles,
   putFileContents,
   setRepoSecret,
   setRepoVariable,
   waitForWorkflowRun,
 } from "./github/templates.js";
+import {
+  followAdoCiHandOff,
+  infraCanDestroy,
+  newEnvironmentLocation,
+  pipelineBackend,
+  runAdoBuild,
+  runEnvironmentOperation,
+  waitForAdoBuildOfCommit,
+  type EnvOperation,
+  type PipelineBackend,
+} from "./appPipelines.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { confirmRemoval, resourceDiff, sameResources, wantedResources } from "./resourceChanges.js";
 import { startJob, type Job, type JobContext } from "./jobs.js";
@@ -18,10 +28,11 @@ import { infraRepoName, instanceName, sourceRepoName, validateAppName, validateE
 import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } from "./types.js";
 
 // Environment operations (Phase 3, launchpad-platform-infra
-// docs/architecture/10-phase3-plan.md). Each one dispatches a workflow in
-// the app's <app>-infra repo (thin callers of the reusable wf-*.yml in
-// launchpad-platform-infra) and tracks it as a job. All the work happens in
-// GitHub Actions; the API only starts and watches it.
+// docs/architecture/10-phase3-plan.md). Each one runs an operation of the
+// app's <app>-infra repo and tracks it as a job: a GitHub workflow (thin
+// callers of the reusable wf-*.yml) or, once the app is on Azure DevOps
+// (evolution step A5), the pipeline <app>-<operation> (src/appPipelines.ts).
+// All the work happens there; the API only starts and watches it.
 
 const BASE_DOMAIN = "launchpad.grot.io";
 
@@ -102,7 +113,11 @@ export function environmentInputs(descriptor: Descriptor, extra: Record<string, 
   };
 }
 
-/** Dispatches a workflow in <app>-infra and waits for it, recording the run on the job. */
+/**
+ * Runs an <app>-infra operation (GitHub workflow `<op>.yml` or Azure DevOps
+ * pipeline `<app>-<op>`) and waits, recording the run on the job.
+ * `workflow` is the GitHub file name.
+ */
 export async function runInfraWorkflow(
   config: Config,
   ctx: JobContext,
@@ -110,19 +125,17 @@ export async function runInfraWorkflow(
   workflow: string,
   inputs: Record<string, string>,
   timeoutMs = 30 * 60_000,
+  backend?: PipelineBackend,
 ): Promise<void> {
-  const octokit = createGithubClient(config);
-  const owner = config.GITHUB_OWNER;
-  const repo = infraRepoName(app);
-  const runId = await dispatchWorkflowAndGetRunId(octokit, owner, repo, workflow, "main", inputs);
-  const run = { repo, workflow, runId, url: `https://github.com/${owner}/${repo}/actions/runs/${runId}` };
-  ctx.run(run);
-  ctx.step(`dispatched ${workflow} (${run.url})`);
-  const conclusion = await waitForWorkflowRun(octokit, owner, repo, runId, { timeoutMs });
-  if (conclusion !== "success") {
-    throw new Error(`${workflow} in ${repo} did not succeed (conclusion: ${conclusion}). See ${run.url}`);
-  }
-  ctx.step(`${workflow} succeeded`);
+  const op = workflow.replace(/\.yml$/, "") as EnvOperation;
+  await runEnvironmentOperation(config, ctx, app, op, inputs, { timeoutMs, backend });
+}
+
+/** On Azure DevOps, a new environment's region (APP_LOCATION) has to be passed explicitly. */
+async function withNewEnvLocation(config: Config, backend: PipelineBackend, app: string, env: string, inputs: Record<string, string>) {
+  if (backend !== "azure-devops" || inputs.location) return inputs;
+  const location = await newEnvironmentLocation(config, app, env);
+  return location ? { ...inputs, location } : inputs;
 }
 
 /**
@@ -144,15 +157,21 @@ export async function createEnvironment(
       throw new Error(`${input.app} has no "${imageFrom}" environment to copy the image from (has: ${envs.map((e) => e.env).join(", ") || "none"}).`);
     }
   }
+  const backend = await pipelineBackend(config, input.app);
+  const isNew = !(await listEnvironments(config, input.app)).some((e) => e.env === input.env);
   return startJob({ kind: "create_environment", app: input.app, env: input.env }, async (ctx) => {
-    // Repo settings newer features need (e.g. secret-write access for this API).
-    await ensureEnvDispatch(config, input.app);
-    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", environmentInputs(descriptor, {
+    // Repo settings newer features need (e.g. secret-write access for this
+    // API); on Azure DevOps the variable groups carry them.
+    if (backend === "github") await ensureEnvDispatch(config, input.app);
+    else await ensureCollaborators(config, input.app);
+    let inputs = environmentInputs(descriptor, {
       env: input.env,
       image_tag: input.imageTag ?? "",
       image_from: imageFrom,
       ...(input.location ? { location: input.location } : {}),
-    }));
+    });
+    if (isNew) inputs = await withNewEnvLocation(config, backend, input.app, input.env, inputs);
+    await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", inputs, undefined, backend);
     return { app: input.app, env: input.env, url: `https://${instanceName(input.app, input.env)}.${BASE_DOMAIN}` };
   });
 }
@@ -183,11 +202,9 @@ export async function promote(config: Config, input: { app: string; from: string
     // with that build and that build's resource types.
     return startJob({ kind: "promote", app: input.app, env: input.to }, async (ctx) => {
       ctx.step(`${input.app}-${input.to} doesn't exist yet; creating it with ${input.from}'s image ${tag}`);
-      await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", environmentInputs(descriptor, {
-        env: input.to,
-        image_tag: "",
-        image_from: input.from,
-      }));
+      const backend = await pipelineBackend(config, input.app);
+      await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", await withNewEnvLocation(config, backend, input.app, input.to,
+        environmentInputs(descriptor, { env: input.to, image_tag: "", image_from: input.from })), undefined, backend);
       return {
         app: input.app, from: input.from, to: input.to, image: tag, created: true,
         url: `https://${instanceName(input.app, input.to)}.${BASE_DOMAIN}`,
@@ -237,6 +254,18 @@ export async function ensureEnvDispatch(config: Config, app: string): Promise<bo
   if (config.ORCHESTRATOR_PRINCIPAL_ID) {
     await setRepoVariable(octokit, owner, infraRepoName(app), "PLATFORM_API_PRINCIPAL_ID", config.ORCHESTRATOR_PRINCIPAL_ID);
   }
+  await ensureCollaborators(config, app);
+  if (!config.envDispatcher) return false;
+  await setRepoVariable(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
+  await setRepoSecret(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
+  await addRepoToAppInstallation(octokit, config.envDispatcher, owner, infraRepoName(app));
+  return true;
+}
+
+/** Platform admins' GitHub logins get write access to the app's repos (both backends). */
+export async function ensureCollaborators(config: Config, app: string): Promise<void> {
+  const octokit = createGithubClient(config);
+  const owner = config.GITHUB_OWNER;
   // Platform admins' GitHub logins (variable PLATFORM_GITHUB_COLLABORATORS on
   // launchpad-platform-infra, a JSON list kept by add-platform-admin.sh) get
   // write access to the app's repos; an existing collaborator or pending
@@ -253,11 +282,6 @@ export async function ensureEnvDispatch(config: Config, app: string): Promise<bo
       await octokit.repos.addCollaborator({ owner, repo, username: login, permission: "push" });
     }
   }
-  if (!config.envDispatcher) return false;
-  await setRepoVariable(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
-  await setRepoSecret(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
-  await addRepoToAppInstallation(octokit, config.envDispatcher, owner, infraRepoName(app));
-  return true;
 }
 
 /**
@@ -294,8 +318,9 @@ async function changeResources(config: Config, app: string, resourcesIn?: string
   }
   const { added, removed } = resourceDiff(current.resources, wanted);
   const secretDiff = resourceDiff(current.secrets ?? [], secrets);
+  const backend = await pipelineBackend(config, app);
   return startJob({ kind: "update_service", app, env: "ci" }, async (ctx) => {
-    if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access ensured for this app");
+    if (backend === "github" && (await ensureEnvDispatch(config, app))) ctx.step("env-dispatcher access ensured for this app");
     const octokit = createGithubClient(config);
     const owner = config.GITHUB_OWNER;
     const src = sourceRepoName(app);
@@ -311,9 +336,12 @@ async function changeResources(config: Config, app: string, resourcesIn?: string
         " (update_service)",
     );
     ctx.step(`descriptor committed (${commitSha}); its build updates ci`);
-    const build = await waitForRunOfCommit(config, ctx, src, commitSha);
+    const build = backend === "azure-devops"
+      ? await waitForAdoBuildOfCommit(config, ctx, app, commitSha)
+      : await waitForRunOfCommit(config, ctx, src, commitSha);
     if (build !== "success") throw new Error(`The build of ${commitSha} in ${src} did not succeed (${build}); ci was not updated.`);
-    await followCiHandOff(config, ctx, app, committedAt);
+    if (backend === "azure-devops") await followAdoCiHandOff(config, ctx, app, committedAt);
+    else await followCiHandOff(config, ctx, app, committedAt);
     return {
       app,
       image: commitSha,
@@ -400,10 +428,9 @@ export async function destroyEnvironmentSteps(config: Config, ctx: JobContext, a
   return { app, env, destroyed: true };
 }
 
-/** Whether <app>-infra has the v2 environment workflows. */
+/** Whether <app>-infra can destroy environments (GitHub workflows or Azure DevOps callers). */
 export async function infraHasEnvironmentWorkflows(config: Config, app: string): Promise<boolean> {
-  const files = await listDirectoryFiles(createGithubClient(config), config.GITHUB_OWNER, infraRepoName(app), ".github/workflows");
-  return files.some((f) => f.path.endsWith("/destroy-environment.yml"));
+  return infraCanDestroy(config, app);
 }
 
 /** Apps with at least one environment, from launchpad-gitops/manifests/. */
@@ -430,7 +457,8 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
   const src = sourceRepoName(input.app);
-  const workflow = await getFileText(octokit, owner, src, ".github/workflows/build-push.yml");
+  const backend = await pipelineBackend(config, input.app);
+  const workflow = backend === "github" ? await getFileText(octokit, owner, src, ".github/workflows/build-push.yml") : "  commit:";
   if (!workflow) throw new Error(`${src} has no build-push.yml; is "${input.app}" scaffolded?`);
   if (!/^\s+commit:/m.test(workflow)) {
     throw new Error(`${src} predates platform v0.6.0 (its Build and deploy has no commit input); move it with bump-platform-ref.sh first.`);
@@ -450,6 +478,11 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
   }
   return startJob({ kind: "deploy", app: input.app, env: "ci" }, async (ctx) => {
     const startedAt = new Date(Date.now() - 5000).toISOString();
+    if (backend === "azure-devops") {
+      await runAdoBuild(config, ctx, input.app, sha);
+      await followAdoCiHandOff(config, ctx, input.app, startedAt);
+      return { app: input.app, env: "ci", image: sha, url: `https://${instanceName(input.app, "ci")}.${BASE_DOMAIN}` };
+    }
     const runId = await dispatchWorkflowAndGetRunId(octokit, owner, src, "build-push.yml", "main", { commit: sha });
     const url = `https://github.com/${owner}/${src}/actions/runs/${runId}`;
     ctx.run({ repo: src, workflow: "build-push.yml", runId, url });

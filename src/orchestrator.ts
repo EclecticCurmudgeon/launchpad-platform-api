@@ -2,17 +2,18 @@ import yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import {
+  commitFiles,
   createRepoFromTemplate,
   getExistingRepo,
-  getFileText,
-  putFileContents,
+  listDirectoryFiles,
   setRepoSecret,
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
+import { filledPipelineCallers, provisionPipelines } from "./appPipelines.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
-import { ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
+import { ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
 import { infraRepoName, instanceName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
@@ -30,6 +31,14 @@ export { validateAppName };
  * The first image builds on its own: committing descriptor.yaml is a push
  * to <app>-src main, which runs wf-build-and-deploy. create-environment
  * waits for that exact image (the descriptor commit) to appear in ACR.
+ *
+ * With NEW_APP_PIPELINES=azure-devops (evolution step A5) the app runs on
+ * Azure DevOps instead: no GitHub credentials or repo secrets; the
+ * pipelines, the ci environment and their authorizations are provisioned
+ * (provision-pipelines) before the descriptor commit, so that push runs
+ * <app>-build; the repos get the template's pipelines/*.yaml callers with
+ * the app name filled in, and their GitHub workflows are removed (one
+ * system per app, as in the cut-over). Both modes fill in the callers.
  */
 export async function scaffoldService(config: Config, input: ScaffoldServiceInput): Promise<Job> {
   validateAppName(input.appName);
@@ -49,6 +58,18 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
   ]);
   if (srcExists && infraExists && envs.some((e) => e.env === "ci")) {
     throw new Error(`${app} is already scaffolded (repos and ci exist). Use update_service, deploy or create_environment; or decommission_service first.`);
+  }
+
+  const ado = config.NEW_APP_PIPELINES === "azure-devops";
+  const [srcCallers, infraCallers] = await Promise.all([
+    filledPipelineCallers(config, config.SOURCE_TEMPLATE_REPO, app),
+    filledPipelineCallers(config, config.INFRA_TEMPLATE_REPO, app),
+  ]);
+  if (ado && (!srcCallers["pipelines/build.yaml"] || !infraCallers["pipelines/create-environment.yaml"])) {
+    throw new Error(
+      `NEW_APP_PIPELINES=azure-devops, but the templates have no pipelines/*.yaml at "${config.TEMPLATE_REF}" ` +
+        `(${config.SOURCE_TEMPLATE_REPO}, ${config.INFRA_TEMPLATE_REPO}); set TEMPLATE_REF to a ref that has them.`,
+    );
   }
 
   return startJob({ kind: "scaffold_service", app, env: "ci" }, async (ctx) => {
@@ -73,48 +94,52 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       source = await createRepoFromTemplate(octokit, owner, config.SOURCE_TEMPLATE_REPO, src);
       await waitForRepoReady(octokit, owner, src, source.defaultBranch);
     }
-    // Before anything triggers the repo's workflow: its first Azure login
-    // needs this credential (and ensureFederatedCredentialForRepo waits for
-    // it to propagate).
-    await ensureFederatedCredentialForRepo(config, {
-      ownerLogin: source.ownerLogin,
-      ownerId: source.ownerId,
-      repoName: src,
-      repoId: source.repoId,
-      branch: source.defaultBranch,
-    });
-    for (const [name, value] of Object.entries({
-      APP_NAME: app,
-      ACR_NAME: config.ACR_NAME,
-      AZURE_CLIENT_ID: config.APP_AZURE_CLIENT_ID,
-      AZURE_TENANT_ID: config.AZURE_TENANT_ID,
-      AZURE_SUBSCRIPTION_ID: config.AZURE_SUBSCRIPTION_ID,
-      GITOPS_WRITER_APP_ID: config.GITOPS_WRITER_APP_ID,
-    })) {
-      await setRepoVariable(octokit, owner, src, name, value);
+    if (!ado) {
+      // Before anything triggers the repo's workflow: its first Azure login
+      // needs this credential (and ensureFederatedCredentialForRepo waits for
+      // it to propagate).
+      await ensureFederatedCredentialForRepo(config, {
+        ownerLogin: source.ownerLogin,
+        ownerId: source.ownerId,
+        repoName: src,
+        repoId: source.repoId,
+        branch: source.defaultBranch,
+      });
+      for (const [name, value] of Object.entries({
+        APP_NAME: app,
+        ACR_NAME: config.ACR_NAME,
+        AZURE_CLIENT_ID: config.APP_AZURE_CLIENT_ID,
+        AZURE_TENANT_ID: config.AZURE_TENANT_ID,
+        AZURE_SUBSCRIPTION_ID: config.AZURE_SUBSCRIPTION_ID,
+        GITOPS_WRITER_APP_ID: config.GITOPS_WRITER_APP_ID,
+      })) {
+        await setRepoVariable(octokit, owner, src, name, value);
+      }
+      await setRepoSecret(octokit, owner, src, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
     }
-    await setRepoSecret(octokit, owner, src, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
 
-    // This commit fills in the real descriptor and, being a push to main,
-    // starts the first build. Its SHA is the image tag ci deploys. On a
-    // resume with the same descriptor, main's head is that commit already.
-    const descriptorYaml = yaml.dump(descriptor, { noRefs: true });
-    let imageTag: string;
-    if ((await getFileText(octokit, owner, src, "descriptor.yaml")) === descriptorYaml) {
-      imageTag = (await octokit.repos.getBranch({ owner, repo: src, branch: source.defaultBranch })).data.commit.sha;
-      ctx.step(`descriptor already committed; ci will use ${src}:${imageTag}`);
-    } else {
-      ({ commitSha: imageTag } = await putFileContents(
-        octokit,
-        owner,
-        src,
-        "descriptor.yaml",
-        descriptorYaml,
+    // This commit fills in the real descriptor (and the build caller) and,
+    // being a push to main, starts the first build. Its SHA is the image tag
+    // ci deploys. On a resume with the same content, main's head is that
+    // commit already.
+    const commitSource = async (): Promise<string> => {
+      const srcChanges: Record<string, string | null> = { "descriptor.yaml": yaml.dump(descriptor, { noRefs: true }), ...srcCallers };
+      if (ado) for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcChanges[f.path] = null;
+      const committed = await commitFiles(
+        octokit, owner, src, srcChanges,
         `Bootstrap ${app}: set descriptor (${descriptor.resources.join(", ") || "no resources"})`,
-        source.defaultBranch,
-      ));
-      ctx.step(`descriptor committed; first build of ${src}:${imageTag} started`);
-    }
+        source!.defaultBranch,
+      );
+      if (committed) {
+        ctx.step(`descriptor committed; first build of ${src}:${committed.commitSha} started`);
+        return committed.commitSha;
+      }
+      const head = (await octokit.repos.getBranch({ owner, repo: src, branch: source!.defaultBranch })).data.commit.sha;
+      ctx.step(`descriptor already committed; ci will use ${src}:${head}`);
+      return head;
+    };
+    // GitHub: start the first build now, while the infra repo is set up.
+    let imageTag = ado ? "" : await commitSource();
 
     // --- 2. Infra repo ---
     let infraRepo = infraExists;
@@ -125,7 +150,12 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       infraRepo = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infra);
       await waitForRepoReady(octokit, owner, infra, infraRepo.defaultBranch);
     }
-    for (const [name, value] of Object.entries({
+    // On Azure DevOps only APP_LOCATION is read (platform-api passes it
+    // to a new environment's create-environment); the rest is in the
+    // launchpad-platform variable groups.
+    if (ado) {
+      if (input.location) await setRepoVariable(octokit, owner, infra, "APP_LOCATION", input.location);
+    } else for (const [name, value] of Object.entries({
       APP_NAME: app,
       ACR_NAME: config.ACR_NAME,
       AZURE_CLIENT_ID: config.APP_AZURE_CLIENT_ID,
@@ -142,25 +172,41 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     })) {
       await setRepoVariable(octokit, owner, infra, name, value);
     }
-    await setRepoSecret(octokit, owner, infra, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
-    await setRepoSecret(octokit, owner, infra, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
-    await ensureFederatedCredentialForRepo(config, {
-      ownerLogin: infraRepo.ownerLogin,
-      ownerId: infraRepo.ownerId,
-      repoName: infra,
-      repoId: infraRepo.repoId,
-      branch: infraRepo.defaultBranch,
-    });
+    if (!ado) {
+      await setRepoSecret(octokit, owner, infra, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
+      await setRepoSecret(octokit, owner, infra, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
+      await ensureFederatedCredentialForRepo(config, {
+        ownerLogin: infraRepo.ownerLogin,
+        ownerId: infraRepo.ownerId,
+        repoName: infra,
+        repoId: infraRepo.repoId,
+        branch: infraRepo.defaultBranch,
+      });
+      // Lets a descriptor change in <app>-src update ci's resources by itself.
+      if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access set up (descriptor changes update ci)");
+    } else {
+      await ensureCollaborators(config, app);
+      // Pipelines, the ci environment and authorizations exist before the
+      // first push, so that push runs <app>-build.
+      await provisionPipelines(config, ctx, app, { addEnv: "ci" });
+    }
+    // The callers (and, on Azure DevOps, no GitHub workflows) in one commit.
+    const infraChanges: Record<string, string | null> = { ...infraCallers };
+    if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
+    if (await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
+      ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
+    }
 
-    // Lets a descriptor change in <app>-src update ci's resources by itself.
-    if (await ensureEnvDispatch(config, app)) ctx.step("env-dispatcher access set up (descriptor changes update ci)");
+    // On Azure DevOps the first push comes only now, once <app>-build exists.
+    if (ado) imageTag = await commitSource();
 
     // --- 3. The ci environment ---
     await runInfraWorkflow(config, ctx, app, "create-environment.yml", environmentInputs(descriptor, {
       env: "ci",
       image_tag: imageTag,
       image_from: "",
-    }));
+      ...(ado && input.location ? { location: input.location } : {}),
+    }), undefined, ado ? "azure-devops" : "github");
 
     return {
       appName: app,

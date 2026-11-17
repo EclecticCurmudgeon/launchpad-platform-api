@@ -97,6 +97,22 @@ const envSchema = z.object({
   CHAT_STORAGE_URL: z.string().url().optional().or(z.literal("")),
   CHAT_CONTAINER: z.string().optional().or(z.literal("")),
 
+  // Azure DevOps Pipelines (evolution Phase 3, step A5). Both set = apps
+  // whose <app>-create-environment pipeline exists (and whose <app>-infra
+  // has the pipelines/ callers) run their operations there instead of in
+  // GitHub Actions; see src/appPipelines.ts. Unset = GitHub only.
+  AZURE_DEVOPS_ORG_URL: z.string().url().optional().or(z.literal("")),
+  AZURE_DEVOPS_PROJECT: z.string().optional().or(z.literal("")),
+  // Where scaffold_service puts a NEW app's pipelines. Existing apps keep
+  // theirs until cut over (step A6).
+  NEW_APP_PIPELINES: z.enum(["github", "azure-devops"]).default("github"),
+  // Branch/tag of launchpad-platform-infra whose provision-pipelines.yml
+  // runs (the workflow file must also exist on its default branch).
+  PLATFORM_INFRA_REF: z.string().min(1).default("main"),
+  // Ref of the template repos the pipelines/*.yaml callers are copied from
+  // when scaffolding into Azure DevOps (like bump-platform-ref.sh TEMPLATE_REF).
+  TEMPLATE_REF: z.string().min(1).default("main"),
+
   ARGOCD_SERVER_URL: z.string().url().optional().or(z.literal("")),
   ARGOCD_AUTH_TOKEN: z.string().optional().or(z.literal("")),
 });
@@ -104,6 +120,7 @@ const envSchema = z.object({
 export type Config = z.infer<typeof envSchema> & {
   argocd: { serverUrl: string; authToken: string } | null;
   envDispatcher: { appId: string; privateKey: string } | null;
+  azureDevOps: { orgUrl: string; project: string } | null;
 };
 
 let cached: Config | undefined;
@@ -138,7 +155,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ? { appId: data.ENV_DISPATCHER_APP_ID, privateKey: data.ENV_DISPATCHER_PRIVATE_KEY }
       : null;
 
-  cached = { ...data, argocd, envDispatcher };
+  const azureDevOps =
+    data.AZURE_DEVOPS_ORG_URL && data.AZURE_DEVOPS_PROJECT
+      ? { orgUrl: data.AZURE_DEVOPS_ORG_URL.replace(/\/+$/, ""), project: data.AZURE_DEVOPS_PROJECT }
+      : null;
+  if (data.NEW_APP_PIPELINES === "azure-devops" && !azureDevOps) {
+    throw new Error(
+      "Invalid/missing environment configuration:\n  - NEW_APP_PIPELINES=azure-devops needs AZURE_DEVOPS_ORG_URL and AZURE_DEVOPS_PROJECT",
+    );
+  }
+
+  cached = { ...data, argocd, envDispatcher, azureDevOps };
   return cached;
 }
 

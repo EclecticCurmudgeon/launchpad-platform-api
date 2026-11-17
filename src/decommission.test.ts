@@ -7,6 +7,7 @@ const full: DecommissionFindings = {
   sourceRepo: "scaffolded",
   infraRepo: "scaffolded",
   infraSupportsDestroy: true,
+  adoPipelines: true,
   sourceCredential: true,
   infraCredential: true,
 };
@@ -19,6 +20,7 @@ test("a scaffolded app destroys every environment first, repos last", () => {
   assert.deepEqual(plan.blockers, []);
   assert.deepEqual(order(full), [
     "destroy-environments:run",
+    "delete-pipelines:run",
     "delete-federated-credentials:run",
     "delete-infra-repo:run",
     "delete-source-repo:run",
@@ -42,6 +44,7 @@ test("a re-run after a partial teardown only runs what's left", () => {
   const partial = { ...full, environments: [], infraRepo: "absent" as const, infraCredential: false };
   assert.deepEqual(order(partial), [
     "destroy-environments:skip",
+    "delete-pipelines:run",
     "delete-federated-credentials:run",
     "delete-infra-repo:skip",
     "delete-source-repo:run",
@@ -57,4 +60,8 @@ test("environments left without an infra repo block the run with instructions", 
   const b = planDecommission("orders-service", { ...full, infraRepo: "absent" }).blockers;
   assert.equal(b.length, 1);
   assert.match(b[0], /no orders-service-infra repo/);
+});
+
+test("a GitHub-only app (no Azure DevOps pipelines) skips delete-pipelines", () => {
+  assert.deepEqual(order({ ...full, adoPipelines: false })[1], "delete-pipelines:skip");
 });

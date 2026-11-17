@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { callTool } from "./mcp";
 
-// Live view of a job (Phase 7): GitHub jobs and steps with their logs, and
+// Live view of a job (Phase 7): GitHub (or Azure DevOps) jobs and steps with their logs, and
 // the environment's rollout in the cluster. Refreshes every 5 s while the
 // job runs, then once more when it finishes.
 
@@ -14,7 +14,7 @@ interface Step {
   completedAt?: string | null;
 }
 interface GhJob {
-  id: number;
+  id: number | string;
   name: string;
   status: string;
   conclusion?: string | null;
