@@ -10,11 +10,15 @@ import { destroyEnvironmentSteps, infraHasEnvironmentWorkflows, listEnvironments
 import { startJob, type Job } from "./jobs.js";
 import { infraRepoName, sourceRepoName } from "./naming.js";
 import { log } from "./util/log.js";
+import { appHasAdoPipelines, provisionPipelines } from "./appPipelines.js";
 
 // The reverse of scaffold_service. Every step is idempotent (it skips what
 // is already gone), so a failed run can simply be re-run. Order matters:
 // each environment's destroy runs inside <app>-infra using its federated
-// credential, so the repo and credential must outlive them.
+// credential (or, on Azure DevOps, as the pipeline <app>-destroy-environment,
+// which reads the repo), so the repo, credential and pipelines must outlive
+// them. Azure DevOps apps' environments are destroyed there: their state is
+// written by a newer Terraform than the GitHub workflows run.
 
 export type RepoState = "absent" | "scaffolded" | "foreign";
 
@@ -24,14 +28,17 @@ export interface DecommissionFindings {
   environments: string[];
   sourceRepo: RepoState;
   infraRepo: RepoState;
-  /** Whether <app>-infra has the environment workflows (destroy-environment.yml). */
+  /** Whether <app>-infra has the environment workflows (destroy-environment.yml) or pipeline callers. */
   infraSupportsDestroy: boolean;
+  /** Whether Azure DevOps has pipelines for the app (evolution step A5). */
+  adoPipelines?: boolean;
   sourceCredential: boolean;
   infraCredential: boolean;
 }
 
 export type StepName =
   | "destroy-environments"
+  | "delete-pipelines"
   | "delete-federated-credentials"
   | "delete-infra-repo"
   | "delete-source-repo";
@@ -74,6 +81,9 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
     f.environments.length && f.infraRepo === "scaffolded"
       ? { step: "destroy-environments", action: "run", detail: `destroy-environment for ${f.environments.join(", ")}` }
       : { step: "destroy-environments", action: "skip", detail: "no environments" },
+    f.adoPipelines
+      ? { step: "delete-pipelines", action: "run", detail: `Azure DevOps pipelines and environments of ${app} (provision-pipelines destroy)` }
+      : { step: "delete-pipelines", action: "skip", detail: "no Azure DevOps pipelines" },
     creds.length
       ? { step: "delete-federated-credentials", action: "run", detail: `credentials for ${creds.join(", ")}` }
       : { step: "delete-federated-credentials", action: "skip", detail: "none found" },
@@ -123,6 +133,7 @@ async function discover(config: Config, app: string): Promise<DecommissionFindin
     sourceRepo,
     infraRepo,
     infraSupportsDestroy,
+    adoPipelines: await appHasAdoPipelines(config, app),
     sourceCredential: await federatedCredentialExists(config, owner, src),
     infraCredential: await federatedCredentialExists(config, owner, infra),
   };
@@ -216,6 +227,9 @@ async function runDecommission(
             ctx.step(`destroying ${app}-${env}`);
             await destroyEnvironmentSteps(config, ctx, app, env);
           }
+          break;
+        case "delete-pipelines":
+          await provisionPipelines(config, ctx, app, { action: "destroy" });
           break;
         case "delete-federated-credentials":
           await deleteFederatedCredentialForRepo(config, owner, src);

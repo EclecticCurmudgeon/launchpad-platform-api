@@ -11,7 +11,8 @@ let cachedCredential: TokenCredential | undefined;
 // In AKS: workload identity (the pod's ServiceAccount is federated to the
 // orchestrator app; cluster/platform-api.tf), so no secret exists. Outside
 // AKS (local dev): the orchestrator's client secret from .env or Key Vault.
-function getGraphCredential(config: Config): TokenCredential {
+/** The orchestrator identity (also used for Azure DevOps, src/azureDevOps). */
+export function getGraphCredential(config: Config): TokenCredential {
   if (!cachedCredential) {
     cachedCredential = config.AZURE_FEDERATED_TOKEN_FILE
       ? new WorkloadIdentityCredential({
