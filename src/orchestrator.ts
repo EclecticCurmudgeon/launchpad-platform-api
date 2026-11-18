@@ -172,6 +172,24 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     })) {
       await setRepoVariable(octokit, owner, infra, name, value);
     }
+    // The callers (and, on Azure DevOps, no GitHub workflows) in one commit
+    // per repo. On Azure DevOps this must come before the pipelines are
+    // defined: Azure DevOps creates the environments a pipeline's YAML names
+    // when the pipeline is defined, and the templates' placeholder YAML made
+    // replace-me-app-name-ci (ledger 74). Nothing runs on these pushes:
+    // <app>-build doesn't exist yet, and the GitHub workflows are gone.
+    const infraChanges: Record<string, string | null> = { ...infraCallers };
+    if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
+    if (await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
+      ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
+    }
+    if (ado) {
+      const srcPre: Record<string, string | null> = { ...srcCallers };
+      for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcPre[f.path] = null;
+      if (await commitFiles(octokit, owner, src, srcPre, `Bootstrap ${app}: pipeline caller (runs on Azure DevOps)`, source!.defaultBranch)) {
+        ctx.step(`${src}: pipeline caller committed, GitHub workflows removed`);
+      }
+    }
     if (!ado) {
       await setRepoSecret(octokit, owner, infra, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
       await setRepoSecret(octokit, owner, infra, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
@@ -189,12 +207,6 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       // Pipelines, the ci environment and authorizations exist before the
       // first push, so that push runs <app>-build.
       await provisionPipelines(config, ctx, app, { addEnv: "ci" });
-    }
-    // The callers (and, on Azure DevOps, no GitHub workflows) in one commit.
-    const infraChanges: Record<string, string | null> = { ...infraCallers };
-    if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
-    if (await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
-      ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
     }
 
     // On Azure DevOps the first push comes only now, once <app>-build exists.
