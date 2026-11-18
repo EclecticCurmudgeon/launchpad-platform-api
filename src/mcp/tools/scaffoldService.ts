@@ -41,10 +41,17 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
           .enum(LOCATIONS)
           .optional()
           .describe("Azure region for the app's environments (default eastus). SQL servers stay in centralus."),
+        pipelines: z
+          .enum(["azure-devops", "github"])
+          .optional()
+          .describe(
+            `Where the app's pipelines (build, environments, promote) run: azure-devops or github. ` +
+              `Repos are on GitHub either way. Default: the platform's setting (${config.NEW_APP_PIPELINES}).`,
+          ),
       },
     },
-    async ({ appName, resources, port, secrets, location }) => {
-      const job = await scaffoldService(config, { appName, resources, port, secrets, location });
+    async ({ appName, resources, port, secrets, location, pipelines }) => {
+      const job = await scaffoldService(config, { appName, resources, port, secrets, location, pipelines });
       return jobStarted(job, `Scaffolding ${appName}`);
     },
   );

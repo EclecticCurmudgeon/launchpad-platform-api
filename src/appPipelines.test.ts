@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toPipelineParameters } from "./appPipelines.js";
+import { choosePipelines, toPipelineParameters } from "./appPipelines.js";
 import { jobsFromTimeline, runStatus } from "./azureDevOps/activity.js";
 
 test("GitHub input names become the pipelines' parameter names", () => {
@@ -38,4 +38,24 @@ test("run status: failed and canceled runs read like GitHub conclusions", () => 
   assert.deepEqual(runStatus({ status: "completed", result: "failed" }), { status: "completed", conclusion: "failure" });
   assert.deepEqual(runStatus({ status: "completed", result: "canceled" }), { status: "completed", conclusion: "cancelled" });
   assert.deepEqual(runStatus({ status: "inProgress" }), { status: "in_progress", conclusion: null });
+});
+
+test("a new app's pipelines: the caller's choice, else the platform default", () => {
+  const base = { platformDefault: "azure-devops" as const, adoEnabled: true };
+  assert.equal(choosePipelines(base), "azure-devops");
+  assert.equal(choosePipelines({ ...base, requested: "github" }), "github");
+  assert.equal(choosePipelines({ ...base, platformDefault: "github" }), "github");
+  assert.equal(choosePipelines({ ...base, platformDefault: "github", requested: "azure-devops" }), "azure-devops");
+});
+
+test("Azure DevOps can't be chosen when it isn't configured", () => {
+  assert.throws(() => choosePipelines({ platformDefault: "github", adoEnabled: false, requested: "azure-devops" }), /isn't configured/);
+  assert.equal(choosePipelines({ platformDefault: "github", adoEnabled: false }), "github");
+});
+
+test("a resumed Azure DevOps scaffold stays on Azure DevOps", () => {
+  const resumed = { platformDefault: "github" as const, adoEnabled: true, resumedOn: "azure-devops" as const };
+  assert.equal(choosePipelines(resumed), "azure-devops");
+  assert.equal(choosePipelines({ ...resumed, requested: "azure-devops" }), "azure-devops");
+  assert.throws(() => choosePipelines({ ...resumed, requested: "github" }), /earlier scaffold/);
 });
