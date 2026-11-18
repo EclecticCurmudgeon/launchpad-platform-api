@@ -12,6 +12,9 @@ import { log } from "./util/log.js";
 export type JobStatus = "running" | "succeeded" | "failed";
 
 export interface JobRun {
+  /** Where the run lives; absent = a GitHub Actions run. */
+  system?: "github" | "azure-devops";
+  /** The repo (GitHub run), or the app repo an Azure DevOps pipeline reads. */
   repo: string;
   workflow: string;
   runId: number;

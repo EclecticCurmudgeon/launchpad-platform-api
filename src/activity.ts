@@ -4,12 +4,13 @@ import { inCluster, kubeGet } from "./cluster.js";
 import { createGithubClient } from "./github/client.js";
 import { argocdAppUrl } from "./environments.js";
 import { getJob } from "./jobs.js";
+import { adoRunActivity } from "./azureDevOps/activity.js";
 import { instanceName } from "./naming.js";
 import { log } from "./util/log.js";
 
 // What a job is doing right now (Phase 7, launchpad-platform-infra
 // docs/architecture/15-phase7-plan.md, decisions L1/L2): for each GitHub
-// run it dispatched, the jobs and steps with their status and the tail of
+// run (or Azure DevOps run, src/azureDevOps/activity.ts) it dispatched, the jobs and steps with their status and the tail of
 // each job's log; for operations on an environment, that environment's
 // ArgoCD sync/health and its pods and recent events. Nothing is stored:
 // GitHub and the cluster are read live (finished jobs' logs are cached in
@@ -48,7 +49,7 @@ export interface StepActivity {
 }
 
 export interface GithubJobActivity {
-  id: number;
+  id: number | string;
   name: string;
   status: string;
   conclusion?: string | null;
@@ -141,6 +142,7 @@ export async function getJobActivity(config: Config, jobId: string, logLines = 6
   const octokit = createGithubClient(config);
   const runs = await Promise.all(
     job.runs.map(async (r) => {
+      if (r.system === "azure-devops") return adoRunActivity(config, r, logLines, logTail);
       const [{ data: run }, { data: jobs }] = await Promise.all([
         octokit.actions.getWorkflowRun({ owner: config.GITHUB_OWNER, repo: r.repo, run_id: r.runId }),
         octokit.actions.listJobsForWorkflowRun({ owner: config.GITHUB_OWNER, repo: r.repo, run_id: r.runId, per_page: 50 }),

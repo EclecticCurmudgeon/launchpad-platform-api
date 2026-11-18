@@ -12,3 +12,5 @@
    agent.
 4. **[`local-dev.md`](./local-dev.md)** — installing, type-checking,
    running locally, and calling the MCP server by hand with `curl`.
+5. **[`azure-devops.md`](./azure-devops.md)** — how an app's operations run
+   in Azure DevOps Pipelines instead of GitHub Actions (evolution step A5).

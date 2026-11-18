@@ -454,3 +454,41 @@ async function extractSingleJsonFileFromZip(zipBuffer: Buffer): Promise<unknown>
   const text = await files[0]!.async("text");
   return JSON.parse(text);
 }
+
+/**
+ * One commit that writes and/or deletes several files (null = delete), via
+ * the Git Data API: a single push, so push-triggered pipelines run once.
+ * Paths that are already as wanted are skipped; returns undefined when
+ * nothing changed.
+ */
+export async function commitFiles(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  changes: Record<string, string | null>,
+  message: string,
+  branch = "main",
+): Promise<{ commitSha: string } | undefined> {
+  const wanted: Record<string, string | null> = {};
+  for (const [path, content] of Object.entries(changes)) {
+    const current = await getFileText(octokit, owner, repo, path, branch);
+    if (content === null ? current !== undefined : current !== content) wanted[path] = content;
+  }
+  if (Object.keys(wanted).length === 0) return undefined;
+  const { data: ref } = await octokit.git.getRef({ owner, repo, ref: `heads/${branch}` });
+  const { data: parent } = await octokit.git.getCommit({ owner, repo, commit_sha: ref.object.sha });
+  const { data: tree } = await octokit.git.createTree({
+    owner,
+    repo,
+    base_tree: parent.tree.sha,
+    tree: Object.entries(wanted).map(([path, content]) =>
+      content === null
+        ? { path, mode: "100644" as const, type: "blob" as const, sha: null }
+        : { path, mode: "100644" as const, type: "blob" as const, content },
+    ),
+  });
+  const { data: commit } = await octokit.git.createCommit({ owner, repo, message, tree: tree.sha, parents: [parent.sha] });
+  await octokit.git.updateRef({ owner, repo, ref: `heads/${branch}`, sha: commit.sha });
+  log.info("committed files", { repo, paths: Object.keys(wanted), commitSha: commit.sha });
+  return { commitSha: commit.sha };
+}

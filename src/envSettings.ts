@@ -3,6 +3,7 @@ import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import { getFileText, listDirectoryFiles, putFileContents, waitForWorkflowRun } from "./github/templates.js";
 import { startJob, type Job } from "./jobs.js";
+import { pipelineBackend, runAdoPipeline } from "./appPipelines.js";
 import { infraRepoName, instanceName, validateAppName, validateEnvName } from "./naming.js";
 
 // Per-environment Kubernetes settings (Phase 8 item 8.9):
@@ -10,7 +11,9 @@ import { infraRepoName, instanceName, validateAppName, validateEnvName } from ".
 // autoscaling, env vars). Saving commits that file; the push runs the infra
 // repo's apply-settings workflow, which validates it (caps for the POC
 // cluster) and re-renders the deployment; ArgoCD rolls it out. Settings
-// belong to the environment: promotion doesn't carry them.
+// belong to the environment: promotion doesn't carry them. On Azure DevOps
+// (evolution A5) a push doesn't run <app>-apply-settings yet, so the API
+// queues it after the commit.
 
 export interface K8sSettings {
   replicas?: number;
@@ -55,8 +58,9 @@ export async function updateEnvironmentSettings(config: Config, input: { app: st
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
   const infra = infraRepoName(input.app);
-  const workflows = await listDirectoryFiles(octokit, owner, infra, ".github/workflows");
-  if (!workflows.some((f) => f.path.endsWith("/apply-settings.yml"))) {
+  const backend = await pipelineBackend(config, input.app);
+  const workflows = backend === "github" ? await listDirectoryFiles(octokit, owner, infra, ".github/workflows") : [];
+  if (backend === "github" && !workflows.some((f) => f.path.endsWith("/apply-settings.yml"))) {
     throw new Error(`${infra} predates platform v0.8.0 (no apply-settings workflow); move it with bump-platform-ref.sh first.`);
   }
   const settings = pruneSettings(input.settings);
@@ -71,6 +75,10 @@ export async function updateEnvironmentSettings(config: Config, input: { app: st
   return startJob({ kind: "update_environment_settings", app: input.app, env: input.env }, async (ctx) => {
     const { commitSha } = await putFileContents(octokit, owner, infra, path, body, `Kubernetes settings for ${input.env} (update_environment_settings)`);
     ctx.step(`settings committed to ${infra}/${path} (${commitSha.slice(0, 7)}); applying`);
+    if (backend === "azure-devops") {
+      await runAdoPipeline(config, ctx, input.app, `${input.app}-apply-settings`, { env: input.env }, 20 * 60_000);
+      return { app: input.app, env: input.env, settings, applied: true, note: "ArgoCD rolls it out within a minute or two." };
+    }
     for (let i = 0; i < 40; i++) {
       const { data } = await octokit.actions.listWorkflowRunsForRepo({ owner, repo: infra, head_sha: commitSha, per_page: 5 });
       const run = data.workflow_runs.find((r) => r.path?.endsWith("apply-settings.yml"));
