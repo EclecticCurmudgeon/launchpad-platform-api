@@ -10,7 +10,7 @@ import {
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
-import { filledPipelineCallers, provisionPipelines } from "./appPipelines.js";
+import { filledPipelineCallers, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
@@ -198,7 +198,23 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     }
 
     // On Azure DevOps the first push comes only now, once <app>-build exists.
-    if (ado) imageTag = await commitSource();
+    // Then wait for that build: on the free tier one job runs at a time, and
+    // a create-environment queued alongside could take the agent and wait for
+    // an image that can't be built until it finishes (ledger 73).
+    if (ado) {
+      imageTag = await commitSource();
+      let built: string | undefined;
+      try {
+        built = await waitForAdoBuildOfCommit(config, ctx, app, imageTag);
+      } catch (err) {
+        // No run for this commit (e.g. a resume long after): create-environment
+        // still waits for the image itself.
+        ctx.step(`couldn't follow the first build (${(err as Error).message}); continuing`);
+      }
+      if (built && built !== "success") {
+        throw new Error(`The first build of ${src}:${imageTag.slice(0, 7)} did not succeed (${built}); fix it, then run scaffold_service again to resume.`);
+      }
+    }
 
     // --- 3. The ci environment ---
     await runInfraWorkflow(config, ctx, app, "create-environment.yml", environmentInputs(descriptor, {
