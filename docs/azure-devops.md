@@ -65,6 +65,14 @@ at `PLATFORM_INFRA_REF`.
 | `PLATFORM_INFRA_REF` | `main` | ref `provision-pipelines.yml` runs at |
 | `TEMPLATE_REF` | `main` | ref of the templates the callers are copied from |
 
+In the cluster these come from the `platform-api-config` ConfigMap, set by
+Terraform in launchpad-platform-infra `cluster/platform-api.tf`. The variables are
+`azure_devops_org_url`, `azure_devops_project` and `new_app_pipelines` (currently
+`github`). After changing one, plan and apply the cluster, then run
+`kubectl rollout restart deploy/platform-api -n launchpad-platform`, because the pod
+reads them at start. In the pod, platform-api signs in to Azure DevOps with
+workload identity (verified 2026-11-18).
+
 ## Troubleshooting
 
 | Symptom | Fix |
