@@ -10,7 +10,7 @@ import {
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
-import { filledPipelineCallers, provisionPipelines } from "./appPipelines.js";
+import { filledPipelineCallers, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
@@ -172,6 +172,24 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     })) {
       await setRepoVariable(octokit, owner, infra, name, value);
     }
+    // The callers (and, on Azure DevOps, no GitHub workflows) in one commit
+    // per repo. On Azure DevOps this must come before the pipelines are
+    // defined: Azure DevOps creates the environments a pipeline's YAML names
+    // when the pipeline is defined, and the templates' placeholder YAML made
+    // replace-me-app-name-ci (ledger 74). Nothing runs on these pushes:
+    // <app>-build doesn't exist yet, and the GitHub workflows are gone.
+    const infraChanges: Record<string, string | null> = { ...infraCallers };
+    if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
+    if (await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
+      ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
+    }
+    if (ado) {
+      const srcPre: Record<string, string | null> = { ...srcCallers };
+      for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcPre[f.path] = null;
+      if (await commitFiles(octokit, owner, src, srcPre, `Bootstrap ${app}: pipeline caller (runs on Azure DevOps)`, source!.defaultBranch)) {
+        ctx.step(`${src}: pipeline caller committed, GitHub workflows removed`);
+      }
+    }
     if (!ado) {
       await setRepoSecret(octokit, owner, infra, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
       await setRepoSecret(octokit, owner, infra, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
@@ -190,15 +208,25 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       // first push, so that push runs <app>-build.
       await provisionPipelines(config, ctx, app, { addEnv: "ci" });
     }
-    // The callers (and, on Azure DevOps, no GitHub workflows) in one commit.
-    const infraChanges: Record<string, string | null> = { ...infraCallers };
-    if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
-    if (await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
-      ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
-    }
 
     // On Azure DevOps the first push comes only now, once <app>-build exists.
-    if (ado) imageTag = await commitSource();
+    // Then wait for that build: on the free tier one job runs at a time, and
+    // a create-environment queued alongside could take the agent and wait for
+    // an image that can't be built until it finishes (ledger 73).
+    if (ado) {
+      imageTag = await commitSource();
+      let built: string | undefined;
+      try {
+        built = await waitForAdoBuildOfCommit(config, ctx, app, imageTag);
+      } catch (err) {
+        // No run for this commit (e.g. a resume long after): create-environment
+        // still waits for the image itself.
+        ctx.step(`couldn't follow the first build (${(err as Error).message}); continuing`);
+      }
+      if (built && built !== "success") {
+        throw new Error(`The first build of ${src}:${imageTag.slice(0, 7)} did not succeed (${built}); fix it, then run scaffold_service again to resume.`);
+      }
+    }
 
     // --- 3. The ci environment ---
     await runInfraWorkflow(config, ctx, app, "create-environment.yml", environmentInputs(descriptor, {
