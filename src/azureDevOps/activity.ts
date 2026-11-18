@@ -71,18 +71,23 @@ export async function adoRunActivity(
   const byId = new Map(records.map((r) => [r.id, r]));
   const jobs = await Promise.all(
     jobsFromTimeline(records, run.url).map(async (j) => {
-      const logId = byId.get(String(j.id))?.log?.id;
+      // A failed job shows its first failed task's log (the job log's tail is
+      // only "Finalize Job"); otherwise the job's own log.
+      const failedTask = j.conclusion === "failure"
+        ? records.find((r) => r.parentId === String(j.id) && r.type === "Task" && r.result === "failed" && r.log?.id)
+        : undefined;
+      const logId = failedTask?.log?.id ?? byId.get(String(j.id))?.log?.id;
       if (j.status === "queued") return { ...j, logNote: "Waiting for an agent." };
       if (!logId) return { ...j, logNote: "Azure DevOps shows this job's log once it has output." };
       const key = `${run.runId}/${logId}`;
       const cached = finishedLogs.get(key);
-      if (cached) return { ...j, log: cached.slice(-logLines) };
+      if (cached) return { ...j, log: cached.slice(-logLines), ...(failedTask ? { logNote: `Log of the failed task: ${failedTask.name}.` } : {}) };
       const lines = tail(await getLogText(config, run.runId, logId), 400);
       if (j.status === "completed") {
         finishedLogs.set(key, lines);
         if (finishedLogs.size > 300) finishedLogs.delete(finishedLogs.keys().next().value!);
       }
-      return { ...j, log: lines.slice(-logLines) };
+      return { ...j, log: lines.slice(-logLines), ...(failedTask ? { logNote: `Log of the failed task: ${failedTask.name}.` } : {}) };
     }),
   );
   return { repo: "Azure DevOps", workflow: run.workflow, url: run.url, ...runStatus(build), jobs };

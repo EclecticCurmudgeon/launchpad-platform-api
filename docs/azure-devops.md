@@ -49,7 +49,8 @@ workflows removed), so a later cut-over only provisions and removes them.
 platform-api calls Azure DevOps as `launchpad-orchestrator` with an Entra
 token (workload identity in AKS, its client secret locally; no PAT). It is a
 project **Reader** in the organization (`scripts/setup-azure-devops.sh`,
-prerequisite P12) with **View builds** and **Queue builds** on the project's
+prerequisite P12) with **View builds**, **Queue builds** and **Edit queue build
+configuration** (Azure DevOps requires it to pass runtime parameters) on the project's
 pipelines (`azure-devops/platform` in launchpad-platform-infra). It dispatches
 `provision-pipelines.yml` in launchpad-platform-infra with its GitHub token,
 at `PLATFORM_INFRA_REF`.
@@ -70,6 +71,8 @@ at `PLATFORM_INFRA_REF`.
 |---|---|
 | `Azure DevOps refused launchpad-orchestrator (HTTP 203)` | it isn't in the organization: run `scripts/setup-azure-devops.sh --apply` (P12) |
 | HTTP 403 queuing a run | Terraform's View/Queue builds grant is missing: `provision-pipelines target=platform` |
+| HTTP 500 `TF215106` "needs Edit queue build configuration" | the third permission is missing (ledger 68): `provision-pipelines target=platform` |
+| HTTP 400 "Could not find /pipelines/templates/…" | the app's callers pin a platform tag older than the templates (ledger 69): pin the templates at a newer tag, then re-run |
 | `... pipeline <app>-... not found` | `provision-pipelines target=app app=<app>` |
 | scaffold: `templates have no pipelines/*.yaml at "main"` | the templates' `main` predates step A3; set `TEMPLATE_REF=develop` (testing) or release |
 | a run waits on "needs permission" | the environment wasn't provisioned; re-run provision with `add_env` |

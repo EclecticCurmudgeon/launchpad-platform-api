@@ -6,8 +6,8 @@ import { log } from "../util/log.js";
 // Azure DevOps (organization/project from AZURE_DEVOPS_ORG_URL and
 // AZURE_DEVOPS_PROJECT) while the repos stay on GitHub. platform-api calls it
 // as its own identity, launchpad-orchestrator (workload identity in AKS, its
-// client secret locally): a member of the organization with Queue/View
-// builds on the project's pipelines (launchpad-platform-infra
+// client secret locally): a member of the organization with View/Queue/Edit queue
+// build configuration on the project's pipelines (launchpad-platform-infra
 // azure-devops/platform, prerequisite P12). No PAT is involved.
 
 /** Azure DevOps' fixed resource (application) id, for Entra tokens. */
