@@ -1,6 +1,7 @@
 import yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
+import type { Octokit } from "@octokit/rest";
 import { addRepoToAppInstallation } from "./github/appInstallation.js";
 import {
   dispatchWorkflowAndGetRunId,
@@ -138,6 +139,18 @@ async function withNewEnvLocation(config: Config, backend: PipelineBackend, app:
   return location ? { ...inputs, location } : inputs;
 }
 
+/** A commit of `repo` main, by full or short SHA, as its full SHA; fails if it isn't on main. */
+async function resolveMainCommit(octokit: Octokit, owner: string, repo: string, ref: string, verb: string): Promise<string> {
+  const { data } = await octokit.repos.getCommit({ owner, repo, ref }).catch((err: any) => {
+    throw new Error(err?.status === 404 || err?.status === 422 ? `${repo} has no commit "${ref}".` : String(err));
+  });
+  const { data: cmp } = await octokit.repos.compareCommits({ owner, repo, base: data.sha, head: "main" });
+  if (cmp.status !== "ahead" && cmp.status !== "identical") {
+    throw new Error(`${data.sha.slice(0, 7)} is not on ${repo} main (only commits of main can be ${verb}).`);
+  }
+  return data.sha;
+}
+
 /**
  * Creates (or reconciles) an environment. The image is copied from
  * `imageFrom` (default "ci"), or an exact `imageTag` can be given.
@@ -148,8 +161,15 @@ export async function createEnvironment(
 ): Promise<Job> {
   validateAppName(input.app);
   validateEnvName(input.env);
+  if (input.imageTag && input.imageFrom) throw new Error("Pass imageFrom or imageTag, not both.");
   const descriptor = await readDescriptor(config, input.app);
-  const imageFrom = input.imageTag ? "" : (input.imageFrom ?? "ci");
+  // An exact build (backlog 20): a commit of <app>-src main, as a full SHA
+  // (the image tag). It must have been built already; create-environment
+  // waits for the image and fails if it never appears.
+  const imageTag = input.imageTag
+    ? await resolveMainCommit(createGithubClient(config), config.GITHUB_OWNER, sourceRepoName(input.app), input.imageTag, "used")
+    : undefined;
+  const imageFrom = imageTag ? "" : (input.imageFrom ?? "ci");
   if (imageFrom === input.env) throw new Error(`An environment can't copy its image from itself; pass imageFrom or imageTag.`);
   if (imageFrom) {
     const envs = await listEnvironments(config, input.app);
@@ -166,7 +186,7 @@ export async function createEnvironment(
     else await ensureCollaborators(config, input.app);
     let inputs = environmentInputs(descriptor, {
       env: input.env,
-      image_tag: input.imageTag ?? "",
+      image_tag: imageTag ?? "",
       image_from: imageFrom,
       ...(input.location ? { location: input.location } : {}),
     });
@@ -463,19 +483,9 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
   if (!/^\s+commit:/m.test(workflow)) {
     throw new Error(`${src} predates platform v0.6.0 (its Build and deploy has no commit input); move it with bump-platform-ref.sh first.`);
   }
-  let sha: string;
-  if (input.commit) {
-    const { data } = await octokit.repos.getCommit({ owner, repo: src, ref: input.commit }).catch((err: any) => {
-      throw new Error(err?.status === 404 || err?.status === 422 ? `${src} has no commit "${input.commit}".` : String(err));
-    });
-    sha = data.sha;
-    const { data: cmp } = await octokit.repos.compareCommits({ owner, repo: src, base: sha, head: "main" });
-    if (cmp.status !== "ahead" && cmp.status !== "identical") {
-      throw new Error(`${sha.slice(0, 7)} is not on ${src} main (only commits of main can be deployed).`);
-    }
-  } else {
-    sha = (await octokit.repos.getBranch({ owner, repo: src, branch: "main" })).data.commit.sha;
-  }
+  const sha = input.commit
+    ? await resolveMainCommit(octokit, owner, src, input.commit, "deployed")
+    : (await octokit.repos.getBranch({ owner, repo: src, branch: "main" })).data.commit.sha;
   return startJob({ kind: "deploy", app: input.app, env: "ci" }, async (ctx) => {
     const startedAt = new Date(Date.now() - 5000).toISOString();
     if (backend === "azure-devops") {
