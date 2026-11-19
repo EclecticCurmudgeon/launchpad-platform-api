@@ -25,7 +25,8 @@ import {
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { confirmRemoval, resourceDiff, sameResources, wantedResources } from "./resourceChanges.js";
 import { startJob, type Job, type JobContext } from "./jobs.js";
-import { infraRepoName, instanceName, sourceRepoName, validateAppName, validateEnvName } from "./naming.js";
+import { instanceName, validateAppName, validateEnvName } from "./naming.js";
+import { appRepos } from "./repoLayout.js";
 import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } from "./types.js";
 
 // Environment operations (Phase 3, launchpad-platform-infra
@@ -91,11 +92,12 @@ export async function listEnvironments(config: Config, app: string): Promise<Env
   );
 }
 
-/** The app's descriptor (resource types, port) from <app>-src main, or at `ref` (an image's commit). */
+/** The app's descriptor (resource types, port) from its source repo's main, or at `ref` (an image's commit). */
 export async function readDescriptor(config: Config, app: string, ref?: string): Promise<Descriptor> {
   const octokit = createGithubClient(config);
-  const text = await getFileText(octokit, config.GITHUB_OWNER, sourceRepoName(app), "descriptor.yaml", ref);
-  if (!text) throw new Error(`${sourceRepoName(app)}/descriptor.yaml not found${ref ? ` at ${ref}` : ""}; is "${app}" scaffolded?`);
+  const { src } = await appRepos(config, app);
+  const text = await getFileText(octokit, config.GITHUB_OWNER, src, "descriptor.yaml", ref);
+  if (!text) throw new Error(`${src}/descriptor.yaml not found${ref ? ` at ${ref}` : ""}; is "${app}" scaffolded?`);
   const d = yaml.load(text) as Partial<Descriptor>;
   return { app, resources: (d.resources ?? []) as KnownResource[], port: d.port ?? 8080, secrets: d.secrets ?? [] };
 }
@@ -167,7 +169,7 @@ export async function createEnvironment(
   // (the image tag). It must have been built already; create-environment
   // waits for the image and fails if it never appears.
   const imageTag = input.imageTag
-    ? await resolveMainCommit(createGithubClient(config), config.GITHUB_OWNER, sourceRepoName(input.app), input.imageTag, "used")
+    ? await resolveMainCommit(createGithubClient(config), config.GITHUB_OWNER, (await appRepos(config, input.app)).src, input.imageTag, "used")
     : undefined;
   const imageFrom = imageTag ? "" : (input.imageFrom ?? "ci");
   if (imageFrom === input.env) throw new Error(`An environment can't copy its image from itself; pass imageFrom or imageTag.`);
@@ -271,14 +273,17 @@ export async function promote(config: Config, input: { app: string; from: string
 export async function ensureEnvDispatch(config: Config, app: string): Promise<boolean> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
+  const { src, infra } = await appRepos(config, app);
   if (config.ORCHESTRATOR_PRINCIPAL_ID) {
-    await setRepoVariable(octokit, owner, infraRepoName(app), "PLATFORM_API_PRINCIPAL_ID", config.ORCHESTRATOR_PRINCIPAL_ID);
+    await setRepoVariable(octokit, owner, infra, "PLATFORM_API_PRINCIPAL_ID", config.ORCHESTRATOR_PRINCIPAL_ID);
   }
   await ensureCollaborators(config, app);
   if (!config.envDispatcher) return false;
-  await setRepoVariable(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
-  await setRepoSecret(octokit, owner, sourceRepoName(app), "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
-  await addRepoToAppInstallation(octokit, config.envDispatcher, owner, infraRepoName(app));
+  await setRepoVariable(octokit, owner, src, "ENV_DISPATCHER_APP_ID", config.envDispatcher.appId);
+  await setRepoSecret(octokit, owner, src, "ENV_DISPATCHER_PRIVATE_KEY", config.envDispatcher.privateKey);
+  // The repo the build dispatches create-environment in (the same repo in
+  // the single layout).
+  await addRepoToAppInstallation(octokit, config.envDispatcher, owner, infra);
   return true;
 }
 
@@ -297,8 +302,9 @@ export async function ensureCollaborators(config: Config, app: string): Promise<
   } catch (err: any) {
     if (err?.status !== 404) throw err;
   }
+  const { src, infra } = await appRepos(config, app);
   for (const login of collaborators) {
-    for (const repo of [sourceRepoName(app), infraRepoName(app)]) {
+    for (const repo of new Set([src, infra])) {
       await octokit.repos.addCollaborator({ owner, repo, username: login, permission: "push" });
     }
   }
@@ -343,7 +349,7 @@ async function changeResources(config: Config, app: string, resourcesIn?: string
     if (backend === "github" && (await ensureEnvDispatch(config, app))) ctx.step("env-dispatcher access ensured for this app");
     const octokit = createGithubClient(config);
     const owner = config.GITHUB_OWNER;
-    const src = sourceRepoName(app);
+    const { src } = await appRepos(config, app);
     const text = await getFileText(octokit, owner, src, "descriptor.yaml");
     const doc: Record<string, unknown> = { ...((text ? yaml.load(text) : {}) as object), app, resources: wanted };
     if (secrets.length) doc.secrets = secrets;
@@ -476,7 +482,7 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
   validateAppName(input.app);
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const src = sourceRepoName(input.app);
+  const { src } = await appRepos(config, input.app);
   const backend = await pipelineBackend(config, input.app);
   const workflow = backend === "github" ? await getFileText(octokit, owner, src, ".github/workflows/build-push.yml") : "  commit:";
   if (!workflow) throw new Error(`${src} has no build-push.yml; is "${input.app}" scaffolded?`);
@@ -508,7 +514,7 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
 async function followCiHandOff(config: Config, ctx: JobContext, app: string, since: string): Promise<void> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const infra = infraRepoName(app);
+  const { infra } = await appRepos(config, app);
   const { data } = await octokit.actions.listWorkflowRuns({
     owner, repo: infra, workflow_id: "create-environment.yml", created: `>=${since}`, per_page: 1,
   });
