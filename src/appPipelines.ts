@@ -274,6 +274,30 @@ export async function filledPipelineCallers(config: Config, templateRepo: string
 }
 
 /**
+ * The template's GitHub workflows at TEMPLATE_REF. A repo made from a
+ * template gets the template's default branch (main); scaffold commits these
+ * over them so TEMPLATE_REF decides the workflows too, not just the
+ * pipelines/ callers (it differs from main only while testing develop).
+ */
+export async function templateWorkflows(config: Config, templateRepo: string): Promise<Record<string, string>> {
+  const octokit = createGithubClient(config);
+  const owner = config.GITHUB_OWNER;
+  let entries: Array<{ name: string; path: string; type: string }> = [];
+  try {
+    const { data } = await octokit.repos.getContent({ owner, repo: templateRepo, path: ".github/workflows", ref: config.TEMPLATE_REF });
+    entries = Array.isArray(data) ? data : [];
+  } catch (err: any) {
+    if (err?.status !== 404) throw err;
+  }
+  const out: Record<string, string> = {};
+  for (const e of entries.filter((x) => x.type === "file" && x.name.endsWith(".yml"))) {
+    const text = await getFileText(octokit, owner, templateRepo, e.path, config.TEMPLATE_REF);
+    if (text !== undefined) out[e.path] = text;
+  }
+  return out;
+}
+
+/**
  * The app's default region for a NEW environment on Azure DevOps: the
  * APP_LOCATION variable scaffold sets on <app>-infra (as for GitHub), unless
  * environments/<env>.tfvars sets one. The GitHub workflow reads that
