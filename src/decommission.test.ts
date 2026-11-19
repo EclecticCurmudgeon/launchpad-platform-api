@@ -65,3 +65,16 @@ test("environments left without an infra repo block the run with instructions", 
 test("a GitHub-only app (no Azure DevOps pipelines) skips delete-pipelines", () => {
   assert.deepEqual(order({ ...full, adoPipelines: false })[1], "delete-pipelines:skip");
 });
+
+test("a single-repo app deletes its one repo once, after its environments", () => {
+  const single: DecommissionFindings = { ...full, repoLayout: "single", infraCredential: true, sourceCredential: true };
+  const plan = planDecommission("orders-service", single);
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(
+    plan.steps.map((s) => `${s.step}:${s.action}`),
+    ["destroy-environments:run", "delete-pipelines:run", "delete-federated-credentials:run", "delete-infra-repo:skip", "delete-source-repo:run"],
+  );
+  assert.equal(plan.steps[2].detail, "credentials for orders-service");
+  assert.equal(plan.steps[4].detail, "orders-service");
+  assert.match(plan.leftovers[0], /orders-service-src:\*/);
+});

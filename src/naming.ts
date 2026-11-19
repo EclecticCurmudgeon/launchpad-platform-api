@@ -2,9 +2,8 @@
 // Keep them derived from here so they can't drift apart.
 
 /**
- * Name of an app's generated source repo. The image is pushed to ACR under
- * this same name (wf-build-and-deploy uses the repo name), so this one
- * function names both the repo and the image the chart pulls.
+ * Name of an app's source repo in the split layout. The image has this name
+ * in both layouts (imageName).
  */
 export function sourceRepoName(app: string): string {
   return `${app}-src`;
@@ -13,6 +12,16 @@ export function sourceRepoName(app: string): string {
 /** Name of an app's generated infra repo. */
 export function infraRepoName(app: string): string {
   return `${app}-infra`;
+}
+
+/** Name of an app's one repo in the single layout (evolution Phase 2). */
+export function singleRepoName(app: string): string {
+  return app;
+}
+
+/** The app's image in ACR: <app>-src in both repo layouts. */
+export function imageName(app: string): string {
+  return `${app}-src`;
 }
 
 /** One environment of an app: its namespace, ArgoCD Application and hostname label. */

@@ -33,4 +33,6 @@ export interface ScaffoldServiceInput {
   location?: Location;
   /** Where the app's pipelines run; default NEW_APP_PIPELINES (backlog 19). */
   pipelines?: "github" | "azure-devops";
+  /** split (<app>-src + <app>-infra) or single (one repo <app>); default NEW_APP_REPO_LAYOUT (evolution Phase 2). */
+  repoLayout?: "split" | "single";
 }

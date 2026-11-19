@@ -1,5 +1,15 @@
 # `scaffold_service`, step by step
 
+> **Current flow (platform v0.10.0):** `src/orchestrator.ts` `scaffoldService`
+> and launchpad-platform-infra `docs/processes/scaffold-service.md`. An app
+> has a **repo layout** (`repoLayout`: `split` = `<app>-src` + `<app>-infra`,
+> `single` = one repo `<app>` with `infrastructure/`; `src/repoLayout.ts`,
+> `docs/processes/app-repo-layout.md`) and **pipelines** (`pipelines`:
+> Azure DevOps or GitHub Actions; [azure-devops.md](./azure-devops.md)). The
+> step table below describes the original GitHub-only flow and is kept for
+> its failure notes; the gotchas further down still apply.
+
+
 ## What each step does, and what happens if it fails
 
 | # | Step | On failure |

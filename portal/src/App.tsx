@@ -26,6 +26,8 @@ interface AppStatus {
   found: boolean;
   /** Where the app's pipelines run (backlog 19). */
   pipelines?: "github" | "azure-devops";
+  /** One repo or two (evolution Phase 2). */
+  repoLayout?: "split" | "single";
   /** Resource types in the app's descriptor.yaml (what Change resources starts from). */
   declaredResources?: string[];
   environments?: EnvStatus[];
@@ -161,6 +163,7 @@ function AppsPage(props: {
               <small className="desc">
                 Resources: {a.declaredResources?.length ? a.declaredResources.join(", ") : a.declaredResources ? "none" : "unknown"}
                 {a.pipelines && <> · Pipelines: {a.pipelines === "azure-devops" ? "Azure DevOps" : "GitHub Actions"}</>}
+                {a.repoLayout && <> · Repos: {a.repoLayout === "single" ? "one" : "two (src + infra)"}</>}
               </small>
             </div>
             <span className="actions">
