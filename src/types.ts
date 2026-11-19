@@ -31,4 +31,6 @@ export interface ScaffoldServiceInput {
   port?: number;
   secrets?: string[];
   location?: Location;
+  /** Where the app's pipelines run; default NEW_APP_PIPELINES (backlog 19). */
+  pipelines?: "github" | "azure-devops";
 }

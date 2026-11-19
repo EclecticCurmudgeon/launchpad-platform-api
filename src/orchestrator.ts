@@ -10,7 +10,8 @@ import {
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
-import { filledPipelineCallers, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
+import { choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
+import { adoEnabled } from "./azureDevOps/client.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
@@ -32,7 +33,8 @@ export { validateAppName };
  * to <app>-src main, which runs wf-build-and-deploy. create-environment
  * waits for that exact image (the descriptor commit) to appear in ACR.
  *
- * With NEW_APP_PIPELINES=azure-devops (evolution step A5) the app runs on
+ * With pipelines azure-devops (input.pipelines, default NEW_APP_PIPELINES;
+ * evolution step A5, backlog 19) the app runs on
  * Azure DevOps instead: no GitHub credentials or repo secrets; the
  * pipelines, the ci environment and their authorizations are provisioned
  * (provision-pipelines) before the descriptor commit, so that push runs
@@ -60,14 +62,27 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     throw new Error(`${app} is already scaffolded (repos and ci exist). Use update_service, deploy or create_environment; or decommission_service first.`);
   }
 
-  const ado = config.NEW_APP_PIPELINES === "azure-devops";
+  // Azure DevOps scaffolds remove the repos' GitHub workflows, so a resumed
+  // one whose repos have none left stays on Azure DevOps.
+  const [srcWorkflows, infraWorkflows] = await Promise.all([
+    srcExists ? listDirectoryFiles(octokit0, config.GITHUB_OWNER, sourceRepoName(app), ".github/workflows") : null,
+    infraExists ? listDirectoryFiles(octokit0, config.GITHUB_OWNER, infraRepoName(app), ".github/workflows") : null,
+  ]);
+  const resumedOnAdo = [srcWorkflows, infraWorkflows].some((w) => w !== null && w.length === 0);
+  const pipelines = choosePipelines({
+    requested: input.pipelines,
+    platformDefault: config.NEW_APP_PIPELINES,
+    adoEnabled: adoEnabled(config),
+    resumedOn: resumedOnAdo ? "azure-devops" : undefined,
+  });
+  const ado = pipelines === "azure-devops";
   const [srcCallers, infraCallers] = await Promise.all([
     filledPipelineCallers(config, config.SOURCE_TEMPLATE_REPO, app),
     filledPipelineCallers(config, config.INFRA_TEMPLATE_REPO, app),
   ]);
   if (ado && (!srcCallers["pipelines/build.yaml"] || !infraCallers["pipelines/create-environment.yaml"])) {
     throw new Error(
-      `NEW_APP_PIPELINES=azure-devops, but the templates have no pipelines/*.yaml at "${config.TEMPLATE_REF}" ` +
+      `Azure DevOps pipelines were chosen, but the templates have no pipelines/*.yaml at "${config.TEMPLATE_REF}" ` +
         `(${config.SOURCE_TEMPLATE_REPO}, ${config.INFRA_TEMPLATE_REPO}); set TEMPLATE_REF to a ref that has them.`,
     );
   }
@@ -84,6 +99,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     const src = sourceRepoName(app);
     const infra = infraRepoName(app);
     if (srcExists || infraExists) ctx.step(`resuming an earlier scaffold of ${app}: reusing what exists`);
+    ctx.step(`pipelines: ${ado ? "Azure DevOps" : "GitHub Actions"}${input.pipelines ? "" : resumedOnAdo ? " (as the earlier scaffold)" : " (platform default)"}`);
 
     // --- 1. Source repo ---
     let source = srcExists;
@@ -283,9 +299,16 @@ export async function getServiceStatus(config: Config, appName: string) {
     () => undefined,
   );
 
+  // Which system runs the app's pipelines (backlog 19).
+  const pipelines = await pipelineBackend(config, appName).catch((err) => {
+    log.warn("failed to work out the app's pipelines", { appName, error: String(err) });
+    return undefined;
+  });
+
   return {
     appName,
     found: true as const,
+    pipelines,
     declaredResources,
     environments: withLive,
     liveStatusNote: live

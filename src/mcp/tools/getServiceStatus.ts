@@ -9,7 +9,8 @@ export function registerGetServiceStatusTool(server: McpServer, config: Config) 
     {
       title: "Get a Launchpad application's status",
       description:
-        "Lists an application's environments as declared in the GitOps repo: for each, its URL, " +
+        "Lists an application's environments as declared in the GitOps repo, and where its pipelines " +
+        "run (pipelines: azure-devops or github). For each environment: its URL, " +
         "the exact image it runs, its Azure resource types and namespace, plus live ArgoCD " +
         "sync/health when ArgoCD API access is configured.",
       inputSchema: {

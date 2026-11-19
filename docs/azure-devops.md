@@ -20,7 +20,7 @@ system directly.
 | environment settings | push runs `apply-settings.yml` | push, then platform-api queues `<app>-apply-settings` |
 | deploy | `build-push.yml` with `commit` | `<app>-build` with `commit` |
 | update_service | waits for the push's build, then any create-environment hand-off | the same, with `<app>-build` / `<app>-create-environment` runs |
-| scaffold_service | `NEW_APP_PIPELINES=github` (default) | `NEW_APP_PIPELINES=azure-devops`, below |
+| scaffold_service | `pipelines: github` | `pipelines: azure-devops`, below; without `pipelines`, `NEW_APP_PIPELINES` decides |
 | decommission_service | destroys environments | destroys environments in Azure DevOps, then `provision-pipelines action=destroy` (step `delete-pipelines`) |
 
 GitHub input names (`image_tag`) become the callers' parameter names
@@ -28,21 +28,29 @@ GitHub input names (`image_tag`) become the callers' parameter names
 
 ## scaffold_service into Azure DevOps
 
+`scaffold_service` takes `pipelines: azure-devops | github` (the portal's
+New app form shows it as a dropdown). Without it, `NEW_APP_PIPELINES`
+decides. A resumed scaffold whose repos already have no GitHub workflows
+started on Azure DevOps and stays there (asking for `github` then fails).
+The job's first steps say which was used. With Azure DevOps:
+
 1. Both repos from the templates, as before, but no federated credentials,
    repo variables or secrets (the pipelines read the `launchpad-platform`
    variable groups); only `APP_LOCATION` on `<app>-infra` if a location was
    given.
-2. `provision-pipelines` (`target=app`, `add_env=ci`): the five pipelines,
+2. One commit per repo: the template's `pipelines/*.yaml` (at `TEMPLATE_REF`)
+   with `replace-me-app-name` filled in, and the GitHub workflows removed.
+   This comes before step 3: defining a pipeline creates the environments
+   its YAML names (ledger 74).
+3. `provision-pipelines` (`target=app`, `add_env=ci`): the five pipelines,
    environment `<app>-ci` with its lock, all authorizations.
-3. One commit to `<app>-infra`: the template's `pipelines/*.yaml` (at
-   `TEMPLATE_REF`) with `replace-me-app-name` replaced, and its GitHub
-   workflows removed.
-4. One commit to `<app>-src`: `descriptor.yaml`, `pipelines/build.yaml`
-   (filled in), GitHub workflows removed. This push runs `<app>-build`.
+4. One commit to `<app>-src` with `descriptor.yaml`. This push runs
+   `<app>-build`; scaffold waits for it, since the free tier runs one job
+   at a time (ledger 73).
 5. `<app>-create-environment` for `ci` with that commit as the image.
 
-In GitHub mode steps 3 and 4 still write the filled-in callers (no GitHub
-workflows removed), so a later cut-over only provisions and removes them.
+In GitHub mode both repos still get the filled-in callers (no GitHub workflows
+removed), so a later cut-over only provisions and removes them.
 
 ## Identity
 
@@ -61,14 +69,14 @@ at `PLATFORM_INFRA_REF`.
 |---|---|---|
 | `AZURE_DEVOPS_ORG_URL` | unset | e.g. `https://dev.azure.com/grot-launchpad`; unset = GitHub only |
 | `AZURE_DEVOPS_PROJECT` | unset | `grot-launchpad` |
-| `NEW_APP_PIPELINES` | `github` | where `scaffold_service` puts new apps |
+| `NEW_APP_PIPELINES` | `github` | where `scaffold_service` puts a new app when the call doesn't say (`pipelines`) |
 | `PLATFORM_INFRA_REF` | `main` | ref `provision-pipelines.yml` runs at |
 | `TEMPLATE_REF` | `main` | ref of the templates the callers are copied from |
 
 In the cluster these come from the `platform-api-config` ConfigMap, set by
 Terraform in launchpad-platform-infra `cluster/platform-api.tf`. The variables are
 `azure_devops_org_url`, `azure_devops_project` and `new_app_pipelines` (currently
-`github`). After changing one, plan and apply the cluster, then run
+`azure-devops`). After changing one, plan and apply the cluster, then run
 `kubectl rollout restart deploy/platform-api -n launchpad-platform`, because the pod
 reads them at start. In the pod, platform-api signs in to Azure DevOps with
 workload identity (verified 2026-11-18).
