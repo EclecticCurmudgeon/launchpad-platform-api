@@ -11,7 +11,7 @@ import {
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
-import { APP_NAME_PLACEHOLDER, choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
+import { APP_NAME_PLACEHOLDER, choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, templateWorkflows, waitForAdoBuildOfCommit } from "./appPipelines.js";
 import { appRepos, chooseRepoLayout, isTemplateBornRepo, reposFor, singleRepoInfraFiles, type RepoLayout } from "./repoLayout.js";
 import { adoEnabled } from "./azureDevOps/client.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
@@ -95,9 +95,13 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
   const ado = pipelines === "azure-devops";
   // Single layout: the infra template's files, placed for one repo.
   const singleInfra = single ? await singleRepoInfraFiles(config, app, { includeGithubWorkflows: !ado, placeholder: APP_NAME_PLACEHOLDER }) : {};
-  const [srcCallers, infraCallers] = await Promise.all([
+  // GitHub mode: the templates' workflows at TEMPLATE_REF too (a repo made
+  // from a template starts with its main branch's).
+  const [srcCallers, infraCallers, srcWorkflowFiles, infraWorkflowFiles] = await Promise.all([
     filledPipelineCallers(config, config.SOURCE_TEMPLATE_REPO, app),
     filledPipelineCallers(config, config.INFRA_TEMPLATE_REPO, app),
+    ado ? {} : templateWorkflows(config, config.SOURCE_TEMPLATE_REPO),
+    ado || single ? {} : templateWorkflows(config, config.INFRA_TEMPLATE_REPO),
   ]);
   if (ado && (!srcCallers["pipelines/build.yaml"] || !infraCallers["pipelines/create-environment.yaml"])) {
     throw new Error(
@@ -163,6 +167,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       const srcChanges: Record<string, string | null> = {
         "descriptor.yaml": yaml.dump(descriptor, { noRefs: true }),
         ...srcCallers,
+        ...srcWorkflowFiles,
         ...(single && !ado ? singleInfra : {}),
       };
       if (ado) for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcChanges[f.path] = null;
@@ -220,7 +225,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     // when the pipeline is defined, and the templates' placeholder YAML made
     // replace-me-app-name-ci (ledger 74). Nothing runs on these pushes:
     // <app>-build doesn't exist yet, and the GitHub workflows are gone.
-    const infraChanges: Record<string, string | null> = { ...infraCallers };
+    const infraChanges: Record<string, string | null> = { ...infraCallers, ...infraWorkflowFiles };
     if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
     if (!single && await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
       ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
