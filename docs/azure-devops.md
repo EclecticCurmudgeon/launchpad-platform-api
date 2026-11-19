@@ -32,7 +32,10 @@ GitHub input names (`image_tag`) become the callers' parameter names
 New app form shows it as a dropdown). Without it, `NEW_APP_PIPELINES`
 decides. A resumed scaffold whose repos already have no GitHub workflows
 started on Azure DevOps and stays there (asking for `github` then fails).
-The job's first steps say which was used. With Azure DevOps:
+The job's first steps say which was used. With Azure DevOps (split layout;
+in the single layout, repo `<app>`, steps 1 and 2 are one repo and one
+commit that also adds `infrastructure/`, and provisioning gets
+`repo_layout=single`):
 
 1. Both repos from the templates, as before, but no federated credentials,
    repo variables or secrets (the pipelines read the `launchpad-platform`
