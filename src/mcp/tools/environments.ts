@@ -24,17 +24,23 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
         "Creates (or reconciles) another environment of an app, e.g. qa or staging: its own " +
         "namespace, Azure resource group, identity and resources (the app's declared types), " +
         "deployed at https://<app>-<env>.launchpad.grot.io. The image is copied from another " +
-        "environment (imageFrom, default ci) so the same build is promoted, not rebuilt. " +
+        "environment (imageFrom, default ci) so the same build is promoted, not rebuilt; or " +
+        "imageTag picks an exact build (a commit of <app>-src main that has been built). " +
         "Returns a job id; follow it with get_job.",
       inputSchema: {
         appName,
         env: envName("Environment name, e.g. qa, staging."),
         imageFrom: envName("Copy the image from this existing environment (default ci).").optional(),
+        imageTag: z
+          .string()
+          .regex(/^[0-9a-f]{7,40}$/, "a commit SHA (7-40 hex characters)")
+          .optional()
+          .describe("Use the image built from this commit of <app>-src main instead of copying (not with imageFrom). It must already be built; use deploy to build one."),
         location: z.enum(LOCATIONS).optional().describe("Azure region for this environment (default: the app's region)."),
       },
     },
-    async ({ appName, env, imageFrom, location }) =>
-      jobStarted(await createEnvironment(config, { app: appName, env, imageFrom, location }), `Creating ${appName}-${env}`),
+    async ({ appName, env, imageFrom, imageTag, location }) =>
+      jobStarted(await createEnvironment(config, { app: appName, env, imageFrom, imageTag, location }), `Creating ${appName}-${env}`),
   );
 
   server.registerTool(
