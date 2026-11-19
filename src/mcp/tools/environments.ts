@@ -83,7 +83,7 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
     {
       title: "List apps and their environments",
       description:
-        "Every app with at least one environment, and per environment: URL, image, applied " +
+        "Every app with at least one environment, where its pipelines run (azure-devops or github), and per environment: URL, image, applied " +
         "resource types, pending removals and live ArgoCD sync/health.",
       inputSchema: {},
     },

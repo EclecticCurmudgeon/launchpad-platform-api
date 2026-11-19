@@ -42,6 +42,30 @@ export async function pipelineBackend(config: Config, app: string): Promise<Pipe
   return (await findPipeline(config, `${app}-create-environment`)) ? "azure-devops" : "github";
 }
 
+/**
+ * Where a new app's pipelines go (backlog 19): the caller's choice, else the
+ * platform default (NEW_APP_PIPELINES). A resumed scaffold whose repos
+ * already lost their GitHub workflows was started on Azure DevOps and stays
+ * there; switching it would leave it with neither system.
+ */
+export function choosePipelines(opts: {
+  requested?: PipelineBackend;
+  platformDefault: PipelineBackend;
+  adoEnabled: boolean;
+  /** Set when a resumed scaffold's repos show Azure DevOps was chosen before. */
+  resumedOn?: "azure-devops";
+}): PipelineBackend {
+  const { requested, platformDefault, adoEnabled, resumedOn } = opts;
+  if (resumedOn && requested === "github") {
+    throw new Error("This app's earlier scaffold put its pipelines on Azure DevOps (its GitHub workflows are gone); resume it with pipelines azure-devops, or decommission it first.");
+  }
+  const chosen = resumedOn ?? requested ?? platformDefault;
+  if (chosen === "azure-devops" && !adoEnabled) {
+    throw new Error("Azure DevOps isn't configured on this platform (AZURE_DEVOPS_ORG_URL / AZURE_DEVOPS_PROJECT); use pipelines github.");
+  }
+  return chosen;
+}
+
 /** GitHub input names (snake_case) to the pipelines' runtime parameter names (camelCase). */
 export function toPipelineParameters(inputs: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()), v]));

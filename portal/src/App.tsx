@@ -24,6 +24,8 @@ interface EnvStatus {
 interface AppStatus {
   appName: string;
   found: boolean;
+  /** Where the app's pipelines run (backlog 19). */
+  pipelines?: "github" | "azure-devops";
   /** Resource types in the app's descriptor.yaml (what Change resources starts from). */
   declaredResources?: string[];
   environments?: EnvStatus[];
@@ -156,7 +158,10 @@ function AppsPage(props: {
           <header>
             <div>
               <h2>{a.appName}</h2>
-              <small className="desc">Resources: {a.declaredResources?.length ? a.declaredResources.join(", ") : a.declaredResources ? "none" : "unknown"}</small>
+              <small className="desc">
+                Resources: {a.declaredResources?.length ? a.declaredResources.join(", ") : a.declaredResources ? "none" : "unknown"}
+                {a.pipelines && <> · Pipelines: {a.pipelines === "azure-devops" ? "Azure DevOps" : "GitHub Actions"}</>}
+              </small>
             </div>
             <span className="actions">
               <button onClick={() => props.open("deploy", { appName: a.appName })}>Deploy to ci</button>

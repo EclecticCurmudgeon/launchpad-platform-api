@@ -103,8 +103,8 @@ const envSchema = z.object({
   // GitHub Actions; see src/appPipelines.ts. Unset = GitHub only.
   AZURE_DEVOPS_ORG_URL: z.string().url().optional().or(z.literal("")),
   AZURE_DEVOPS_PROJECT: z.string().optional().or(z.literal("")),
-  // Where scaffold_service puts a NEW app's pipelines. Existing apps keep
-  // theirs until cut over (step A6).
+  // Where scaffold_service puts a NEW app's pipelines when the caller doesn't
+  // choose (its `pipelines` input, backlog 19). Existing apps keep theirs.
   NEW_APP_PIPELINES: z.enum(["github", "azure-devops"]).default("github"),
   // Branch/tag of launchpad-platform-infra whose provision-pipelines.yml
   // runs (the workflow file must also exist on its default branch).
