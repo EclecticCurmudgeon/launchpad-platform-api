@@ -106,6 +106,10 @@ const envSchema = z.object({
   // Where scaffold_service puts a NEW app's pipelines when the caller doesn't
   // choose (its `pipelines` input, backlog 19). Existing apps keep theirs.
   NEW_APP_PIPELINES: z.enum(["github", "azure-devops"]).default("github"),
+  // The repo layout scaffold_service gives a new app when the caller doesn't
+  // choose (its `repoLayout` input, evolution Phase 2): split = <app>-src +
+  // <app>-infra, single = one repo <app>.
+  NEW_APP_REPO_LAYOUT: z.enum(["split", "single"]).default("split"),
   // Branch/tag of launchpad-platform-infra whose provision-pipelines.yml
   // runs (the workflow file must also exist on its default branch).
   PLATFORM_INFRA_REF: z.string().min(1).default("main"),

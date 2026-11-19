@@ -12,7 +12,8 @@ import {
   type AdoBuild,
 } from "./azureDevOps/client.js";
 import type { JobContext } from "./jobs.js";
-import { infraRepoName, instanceName, sourceRepoName } from "./naming.js";
+import { instanceName } from "./naming.js";
+import { appRepos, type RepoLayout } from "./repoLayout.js";
 import { log } from "./util/log.js";
 
 // Where an app's operations run (evolution Phase 3, step A5). Until an app
@@ -37,7 +38,8 @@ export const APP_NAME_PLACEHOLDER = "replace-me-app-name";
  */
 export async function pipelineBackend(config: Config, app: string): Promise<PipelineBackend> {
   if (!adoEnabled(config)) return "github";
-  const caller = await getFileText(createGithubClient(config), config.GITHUB_OWNER, infraRepoName(app), "pipelines/create-environment.yaml");
+  const { infra } = await appRepos(config, app);
+  const caller = await getFileText(createGithubClient(config), config.GITHUB_OWNER, infra, "pipelines/create-environment.yaml");
   if (!caller || caller.includes(APP_NAME_PLACEHOLDER)) return "github";
   return (await findPipeline(config, `${app}-create-environment`)) ? "azure-devops" : "github";
 }
@@ -87,7 +89,7 @@ export async function runAdoPipeline(
 }
 
 async function followAdoRun(config: Config, ctx: JobContext, app: string, name: string, runId: number, url: string, timeoutMs: number) {
-  ctx.run({ system: "azure-devops", repo: infraRepoName(app), workflow: name, runId, url });
+  ctx.run({ system: "azure-devops", repo: (await appRepos(config, app)).infra, workflow: name, runId, url });
   ctx.step(`queued ${name} (${url})`);
   const result = await waitForBuild(config, runId, timeoutMs);
   if (result !== "succeeded" && result !== "partiallySucceeded") {
@@ -114,7 +116,7 @@ export async function runEnvironmentOperation(
   const backend = opts.backend ?? (await pipelineBackend(config, app));
   const timeoutMs = opts.timeoutMs ?? 30 * 60_000;
   if (backend === "github") {
-    await runGithubWorkflow(config, ctx, infraRepoName(app), `${op}.yml`, inputs, timeoutMs);
+    await runGithubWorkflow(config, ctx, (await appRepos(config, app)).infra, `${op}.yml`, inputs, timeoutMs);
     return;
   }
   const env = op === "promote" ? inputs.to : inputs.env;
@@ -157,17 +159,20 @@ export async function provisionPipelines(
   config: Config,
   ctx: JobContext,
   app: string,
-  opts: { addEnv?: string; action?: "apply" | "destroy" } = {},
+  opts: { addEnv?: string; action?: "apply" | "destroy"; repoLayout?: RepoLayout } = {},
 ): Promise<void> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
   const repo = "launchpad-platform-infra";
   const action = opts.action ?? "apply";
+  const repoLayout = opts.repoLayout ?? (await appRepos(config, app)).layout;
   const runId = await dispatchWorkflowAndGetRunId(octokit, owner, repo, "provision-pipelines.yml", config.PLATFORM_INFRA_REF, {
     target: "app",
     app,
     add_env: opts.addEnv ?? "",
     action,
+    // Only when single: a provision-pipelines from before v0.10.0 rejects the input.
+    ...(repoLayout === "single" ? { repo_layout: repoLayout } : {}),
   });
   const url = `https://github.com/${owner}/${repo}/actions/runs/${runId}`;
   ctx.run({ repo, workflow: "provision-pipelines.yml", runId, url });
@@ -183,13 +188,14 @@ export async function appHasAdoPipelines(config: Config, app: string): Promise<b
   return (await findPipeline(config, `${app}-build`)) !== undefined || (await findPipeline(config, `${app}-create-environment`)) !== undefined;
 }
 
-/** Whether <app>-infra can destroy environments (GitHub workflow or Azure DevOps caller). */
+/** Whether the app's infra repo can destroy environments (GitHub workflow or Azure DevOps caller). */
 export async function infraCanDestroy(config: Config, app: string): Promise<boolean> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const workflows = await listDirectoryFiles(octokit, owner, infraRepoName(app), ".github/workflows");
+  const { infra } = await appRepos(config, app);
+  const workflows = await listDirectoryFiles(octokit, owner, infra, ".github/workflows");
   if (workflows.some((f) => f.path.endsWith("/destroy-environment.yml"))) return true;
-  const callers = await listDirectoryFiles(octokit, owner, infraRepoName(app), "pipelines");
+  const callers = await listDirectoryFiles(octokit, owner, infra, "pipelines");
   return callers.some((f) => f.path.endsWith("/destroy-environment.yaml"));
 }
 
@@ -205,7 +211,7 @@ async function buildPipeline(config: Config, app: string) {
 export async function runAdoBuild(config: Config, ctx: JobContext, app: string, commit: string): Promise<void> {
   const def = await buildPipeline(config, app);
   const run = await runPipeline(config, def.id, { commit });
-  ctx.run({ system: "azure-devops", repo: sourceRepoName(app), workflow: def.name, runId: run.id, url: run.url });
+  ctx.run({ system: "azure-devops", repo: (await appRepos(config, app)).src, workflow: def.name, runId: run.id, url: run.url });
   ctx.step(`building/deploying ${commit.slice(0, 7)} to ci (${run.url})`);
   const result = await waitForBuild(config, run.id);
   if (result !== "succeeded" && result !== "partiallySucceeded") {
@@ -220,7 +226,7 @@ export async function waitForAdoBuildOfCommit(config: Config, ctx: JobContext, a
   for (let i = 0; i < 40; i++) {
     const run = (await listBuilds(config, def.id, { top: 10 })).find((b) => b.sourceVersion === sha);
     if (run) {
-      ctx.run({ system: "azure-devops", repo: sourceRepoName(app), workflow: def.name, runId: run.id, url: run.url });
+      ctx.run({ system: "azure-devops", repo: (await appRepos(config, app)).src, workflow: def.name, runId: run.id, url: run.url });
       ctx.step(`build running (${run.url})`);
       const result = await waitForBuild(config, run.id);
       return result === "succeeded" || result === "partiallySucceeded" ? "success" : result;
@@ -277,8 +283,8 @@ export async function filledPipelineCallers(config: Config, templateRepo: string
 export async function newEnvironmentLocation(config: Config, app: string, env: string): Promise<string> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const repo = infraRepoName(app);
-  const tfvars = await getFileText(octokit, owner, repo, `environments/${env}.tfvars`);
+  const { infra: repo, infraDir } = await appRepos(config, app);
+  const tfvars = await getFileText(octokit, owner, repo, `${infraDir}environments/${env}.tfvars`);
   if (tfvars && /^\s*location\s*=/m.test(tfvars)) return "";
   try {
     const { data } = await octokit.actions.getRepoVariable({ owner, repo, name: "APP_LOCATION" });

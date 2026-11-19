@@ -5,18 +5,20 @@ import {
   commitFiles,
   createRepoFromTemplate,
   getExistingRepo,
+  getFileText,
   listDirectoryFiles,
   setRepoSecret,
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
-import { choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
+import { APP_NAME_PLACEHOLDER, choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, waitForAdoBuildOfCommit } from "./appPipelines.js";
+import { appRepos, chooseRepoLayout, isTemplateBornRepo, reposFor, singleRepoInfraFiles, type RepoLayout } from "./repoLayout.js";
 import { adoEnabled } from "./azureDevOps/client.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
-import { infraRepoName, instanceName, sourceRepoName, validateAppName } from "./naming.js";
+import { infraRepoName, instanceName, singleRepoName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
 import { SECRET_NAME, type Descriptor, type KnownResource, type ScaffoldServiceInput } from "./types.js";
 
@@ -53,11 +55,26 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
   // Resume (Phase 8 item 8.6): a half-finished scaffold (repos made, ci not
   // created) is continued; a finished one is refused.
   const octokit0 = createGithubClient(config);
-  const [srcExists, infraExists, envs] = await Promise.all([
+  const [splitSrc, splitInfra, singleRepo, envs] = await Promise.all([
     getExistingRepo(octokit0, config.GITHUB_OWNER, sourceRepoName(app)),
     getExistingRepo(octokit0, config.GITHUB_OWNER, infraRepoName(app)),
+    getExistingRepo(octokit0, config.GITHUB_OWNER, singleRepoName(app)),
     listEnvironments(config, app),
   ]);
+  // Repo layout (evolution Phase 2): the caller's choice, else the platform
+  // default; a resumed scaffold keeps the layout its repos show. A repo
+  // named <app> that didn't come from the source template is someone
+  // else's, and blocks the single layout.
+  const singleIsOurs = singleRepo ? await isTemplateBornRepo(config, app, APP_NAME_PLACEHOLDER) : false;
+  const resumedLayout: RepoLayout | undefined = splitSrc || splitInfra ? "split" : singleIsOurs ? "single" : undefined;
+  const layout = chooseRepoLayout({ requested: input.repoLayout, platformDefault: config.NEW_APP_REPO_LAYOUT, resumedOn: resumedLayout });
+  if (layout === "single" && singleRepo && !singleIsOurs) {
+    throw new Error(`A repo named ${singleRepoName(app)} already exists and isn't a Launchpad app; choose another app name or repoLayout split.`);
+  }
+  const repos = reposFor(app, layout);
+  const single = layout === "single";
+  const srcExists = single ? singleRepo : splitSrc;
+  const infraExists = single ? singleRepo : splitInfra;
   if (srcExists && infraExists && envs.some((e) => e.env === "ci")) {
     throw new Error(`${app} is already scaffolded (repos and ci exist). Use update_service, deploy or create_environment; or decommission_service first.`);
   }
@@ -65,8 +82,8 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
   // Azure DevOps scaffolds remove the repos' GitHub workflows, so a resumed
   // one whose repos have none left stays on Azure DevOps.
   const [srcWorkflows, infraWorkflows] = await Promise.all([
-    srcExists ? listDirectoryFiles(octokit0, config.GITHUB_OWNER, sourceRepoName(app), ".github/workflows") : null,
-    infraExists ? listDirectoryFiles(octokit0, config.GITHUB_OWNER, infraRepoName(app), ".github/workflows") : null,
+    srcExists ? listDirectoryFiles(octokit0, config.GITHUB_OWNER, repos.src, ".github/workflows") : null,
+    infraExists && !single ? listDirectoryFiles(octokit0, config.GITHUB_OWNER, repos.infra, ".github/workflows") : null,
   ]);
   const resumedOnAdo = [srcWorkflows, infraWorkflows].some((w) => w !== null && w.length === 0);
   const pipelines = choosePipelines({
@@ -76,6 +93,8 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     resumedOn: resumedOnAdo ? "azure-devops" : undefined,
   });
   const ado = pipelines === "azure-devops";
+  // Single layout: the infra template's files, placed for one repo.
+  const singleInfra = single ? await singleRepoInfraFiles(config, app, { includeGithubWorkflows: !ado, placeholder: APP_NAME_PLACEHOLDER }) : {};
   const [srcCallers, infraCallers] = await Promise.all([
     filledPipelineCallers(config, config.SOURCE_TEMPLATE_REPO, app),
     filledPipelineCallers(config, config.INFRA_TEMPLATE_REPO, app),
@@ -96,10 +115,10 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     };
     const octokit = createGithubClient(config);
     const owner = config.GITHUB_OWNER;
-    const src = sourceRepoName(app);
-    const infra = infraRepoName(app);
+    const { src, infra } = repos;
     if (srcExists || infraExists) ctx.step(`resuming an earlier scaffold of ${app}: reusing what exists`);
     ctx.step(`pipelines: ${ado ? "Azure DevOps" : "GitHub Actions"}${input.pipelines ? "" : resumedOnAdo ? " (as the earlier scaffold)" : " (platform default)"}`);
+    ctx.step(`repo layout: ${single ? `single (${src}, infrastructure/)` : `split (${src}, ${infra})`}${input.repoLayout ? "" : resumedLayout ? " (as the earlier scaffold)" : " (platform default)"}`);
 
     // --- 1. Source repo ---
     let source = srcExists;
@@ -139,7 +158,13 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     // ci deploys. On a resume with the same content, main's head is that
     // commit already.
     const commitSource = async (): Promise<string> => {
-      const srcChanges: Record<string, string | null> = { "descriptor.yaml": yaml.dump(descriptor, { noRefs: true }), ...srcCallers };
+      // Single layout on GitHub: the infra files arrive with the descriptor,
+      // once the repo's settings exist (on Azure DevOps they came earlier).
+      const srcChanges: Record<string, string | null> = {
+        "descriptor.yaml": yaml.dump(descriptor, { noRefs: true }),
+        ...srcCallers,
+        ...(single && !ado ? singleInfra : {}),
+      };
       if (ado) for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcChanges[f.path] = null;
       const committed = await commitFiles(
         octokit, owner, src, srcChanges,
@@ -158,13 +183,14 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     let imageTag = ado ? "" : await commitSource();
 
     // --- 2. Infra repo ---
-    let infraRepo = infraExists;
-    if (infraRepo) {
-      ctx.step(`${infra} exists; re-applying its settings`);
-    } else {
+    // (single layout: the same repo; the infrastructure is its infrastructure/ folder)
+    let infraRepo = single ? source! : infraExists;
+    if (!infraRepo) {
       ctx.step(`creating ${infra} from ${config.INFRA_TEMPLATE_REPO}`);
       infraRepo = await createRepoFromTemplate(octokit, owner, config.INFRA_TEMPLATE_REPO, infra);
       await waitForRepoReady(octokit, owner, infra, infraRepo.defaultBranch);
+    } else if (!single) {
+      ctx.step(`${infra} exists; re-applying its settings`);
     }
     // On Azure DevOps only APP_LOCATION is read (platform-api passes it
     // to a new environment's create-environment); the rest is in the
@@ -196,20 +222,24 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     // <app>-build doesn't exist yet, and the GitHub workflows are gone.
     const infraChanges: Record<string, string | null> = { ...infraCallers };
     if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
-    if (await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
+    if (!single && await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
       ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
     }
     if (ado) {
-      const srcPre: Record<string, string | null> = { ...srcCallers };
+      // Single layout: the infrastructure/ folder and every caller come in
+      // this same commit, before the pipelines are defined (ledger 74).
+      const srcPre: Record<string, string | null> = { ...srcCallers, ...singleInfra };
       for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcPre[f.path] = null;
-      if (await commitFiles(octokit, owner, src, srcPre, `Bootstrap ${app}: pipeline caller (runs on Azure DevOps)`, source!.defaultBranch)) {
-        ctx.step(`${src}: pipeline caller committed, GitHub workflows removed`);
+      const what = single ? "infrastructure/ and pipeline callers" : "pipeline caller";
+      if (await commitFiles(octokit, owner, src, srcPre, `Bootstrap ${app}: ${what} (runs on Azure DevOps)`, source!.defaultBranch)) {
+        ctx.step(`${src}: ${what} committed, GitHub workflows removed`);
       }
     }
     if (!ado) {
       await setRepoSecret(octokit, owner, infra, "MODULE_READER_PRIVATE_KEY", config.MODULE_READER_PRIVATE_KEY);
       await setRepoSecret(octokit, owner, infra, "GITOPS_WRITER_PRIVATE_KEY", config.GITOPS_WRITER_PRIVATE_KEY);
-      await ensureFederatedCredentialForRepo(config, {
+      // (single layout: the same repo, whose credential exists already)
+      if (!single) await ensureFederatedCredentialForRepo(config, {
         ownerLogin: infraRepo.ownerLogin,
         ownerId: infraRepo.ownerId,
         repoName: infra,
@@ -222,7 +252,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       await ensureCollaborators(config, app);
       // Pipelines, the ci environment and authorizations exist before the
       // first push, so that push runs <app>-build.
-      await provisionPipelines(config, ctx, app, { addEnv: "ci" });
+      await provisionPipelines(config, ctx, app, { addEnv: "ci", repoLayout: layout });
     }
 
     // On Azure DevOps the first push comes only now, once <app>-build exists.
@@ -254,8 +284,9 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
 
     return {
       appName: app,
+      repoLayout: layout,
       sourceRepoUrl: source.htmlUrl,
-      infraRepoUrl: infraRepo.htmlUrl,
+      infraRepoUrl: single ? `${infraRepo.htmlUrl}/tree/${infraRepo.defaultBranch}/infrastructure` : infraRepo.htmlUrl,
       imageTag,
       environments: { ci: `https://${instanceName(app, "ci")}.launchpad.grot.io` },
       resourcesProvisioned: descriptor.resources,
@@ -299,16 +330,19 @@ export async function getServiceStatus(config: Config, appName: string) {
     () => undefined,
   );
 
-  // Which system runs the app's pipelines (backlog 19).
+  // Which system runs the app's pipelines (backlog 19), and its repos (Phase 2).
   const pipelines = await pipelineBackend(config, appName).catch((err) => {
     log.warn("failed to work out the app's pipelines", { appName, error: String(err) });
     return undefined;
   });
+  const repos = await appRepos(config, appName).catch(() => undefined);
 
   return {
     appName,
     found: true as const,
     pipelines,
+    repoLayout: repos?.layout,
+    repos: repos && (repos.layout === "single" ? [repos.src] : [repos.src, repos.infra]),
     declaredResources,
     environments: withLive,
     liveStatusNote: live

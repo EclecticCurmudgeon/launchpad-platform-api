@@ -22,7 +22,7 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
         appName: z
           .string()
           .regex(/^[a-z][a-z0-9-]*$/, "lowercase, starts with a letter, hyphens allowed")
-          .describe("The application's name. Becomes <appName>-src and <appName>-infra."),
+          .describe("The application's name. Becomes <appName>-src and <appName>-infra, or one repo <appName> (repoLayout single)."),
         resources: z
           .array(z.enum(KNOWN_RESOURCES))
           .default([])
@@ -48,10 +48,17 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
             `Where the app's pipelines (build, environments, promote) run: azure-devops or github. ` +
               `Repos are on GitHub either way. Default: the platform's setting (${config.NEW_APP_PIPELINES}).`,
           ),
+        repoLayout: z
+          .enum(["split", "single"])
+          .optional()
+          .describe(
+            `split: two repos, <appName>-src (code) and <appName>-infra (infrastructure). single: one repo <appName> ` +
+              `with the infrastructure in infrastructure/. Default: the platform's setting (${config.NEW_APP_REPO_LAYOUT}).`,
+          ),
       },
     },
-    async ({ appName, resources, port, secrets, location, pipelines }) => {
-      const job = await scaffoldService(config, { appName, resources, port, secrets, location, pipelines });
+    async ({ appName, resources, port, secrets, location, pipelines, repoLayout }) => {
+      const job = await scaffoldService(config, { appName, resources, port, secrets, location, pipelines, repoLayout });
       return jobStarted(job, `Scaffolding ${appName}`);
     },
   );

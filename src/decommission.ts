@@ -8,9 +8,10 @@ import {
 } from "./azure/federatedCredentials.js";
 import { destroyEnvironmentSteps, infraHasEnvironmentWorkflows, listEnvironments } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
-import { infraRepoName, sourceRepoName } from "./naming.js";
+import { imageName } from "./naming.js";
+import { appRepos, reposFor, type AppRepos, type RepoLayout } from "./repoLayout.js";
 import { log } from "./util/log.js";
-import { appHasAdoPipelines, provisionPipelines } from "./appPipelines.js";
+import { APP_NAME_PLACEHOLDER, appHasAdoPipelines, provisionPipelines } from "./appPipelines.js";
 
 // The reverse of scaffold_service. Every step is idempotent (it skips what
 // is already gone), so a failed run can simply be re-run. Order matters:
@@ -34,6 +35,8 @@ export interface DecommissionFindings {
   adoPipelines?: boolean;
   sourceCredential: boolean;
   infraCredential: boolean;
+  /** split (<app>-src + <app>-infra) or single (one repo <app>; evolution Phase 2). */
+  repoLayout?: RepoLayout;
 }
 
 export type StepName =
@@ -58,15 +61,15 @@ export interface DecommissionPlan {
 }
 
 /** Pure: turns findings into the ordered steps (and any blockers). */
-export function planDecommission(app: string, f: DecommissionFindings): DecommissionPlan {
-  const src = sourceRepoName(app);
-  const infra = infraRepoName(app);
+export function planDecommission(app: string, f: DecommissionFindings, repos: AppRepos = reposFor(app, f.repoLayout ?? "split")): DecommissionPlan {
+  const { src, infra } = repos;
+  const single = repos.layout === "single";
   const blockers: string[] = [];
 
   if (f.sourceRepo === "foreign") {
     blockers.push(`${src} exists but has no descriptor.yaml for "${app}", so it wasn't made by scaffold_service; refusing to delete it.`);
   }
-  if (f.infraRepo === "foreign") {
+  if (f.infraRepo === "foreign" && !single) {
     blockers.push(`${infra} exists but has no environment workflows, so it wasn't made by scaffold_service; refusing to delete it.`);
   }
   if (f.environments.length > 0 && f.infraRepo !== "scaffolded") {
@@ -76,7 +79,7 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
     );
   }
 
-  const creds = [f.sourceCredential && src, f.infraCredential && infra].filter(Boolean);
+  const creds = [...new Set([f.sourceCredential && src, f.infraCredential && infra].filter(Boolean))];
   const steps: PlannedStep[] = [
     f.environments.length && f.infraRepo === "scaffolded"
       ? { step: "destroy-environments", action: "run", detail: `destroy-environment for ${f.environments.join(", ")}` }
@@ -87,16 +90,18 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
     creds.length
       ? { step: "delete-federated-credentials", action: "run", detail: `credentials for ${creds.join(", ")}` }
       : { step: "delete-federated-credentials", action: "skip", detail: "none found" },
-    f.infraRepo === "scaffolded"
-      ? { step: "delete-infra-repo", action: "run", detail: infra }
-      : { step: "delete-infra-repo", action: "skip", detail: `${infra} not found` },
+    single
+      ? { step: "delete-infra-repo", action: "skip", detail: `single repo layout: ${infra} is deleted as the source repo` }
+      : f.infraRepo === "scaffolded"
+        ? { step: "delete-infra-repo", action: "run", detail: infra }
+        : { step: "delete-infra-repo", action: "skip", detail: `${infra} not found` },
     f.sourceRepo === "scaffolded"
       ? { step: "delete-source-repo", action: "run", detail: src }
       : { step: "delete-source-repo", action: "skip", detail: `${src} not found` },
   ];
 
   const leftovers = [
-    `ACR images ${src}:* (platform-api has no ACR credentials; harmless, a re-scaffold adds new tags)`,
+    `ACR images ${imageName(app)}:* (platform-api has no ACR credentials; harmless, a re-scaffold adds new tags)`,
     `Terraform state blobs ${app}/<env>.tfstate (emptied by each destroy; a re-scaffold of the same name reuses them)`,
   ];
   if (f.infraRepo === "absent") {
@@ -106,11 +111,11 @@ export function planDecommission(app: string, f: DecommissionFindings): Decommis
   return { steps, blockers, leftovers };
 }
 
-async function discover(config: Config, app: string): Promise<DecommissionFindings> {
+async function discover(config: Config, app: string): Promise<{ findings: DecommissionFindings; repos: AppRepos }> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const src = sourceRepoName(app);
-  const infra = infraRepoName(app);
+  const repos = await appRepos(config, app);
+  const { src, infra } = repos;
 
   const environments = (await listEnvironments(config, app)).map((e) => e.env);
 
@@ -118,7 +123,10 @@ async function discover(config: Config, app: string): Promise<DecommissionFindin
   if (await repoExists(octokit, owner, src)) {
     const descriptor = await getFileText(octokit, owner, src, "descriptor.yaml");
     const parsed = descriptor ? (yaml.load(descriptor) as { app?: string } | undefined) : undefined;
-    sourceRepo = parsed?.app === app ? "scaffolded" : "foreign";
+    // A single repo is only detected with infrastructure/main.tf; a scaffold
+    // that stopped before the descriptor commit still has the placeholder.
+    const ours = parsed?.app === app || (repos.layout === "single" && parsed?.app === APP_NAME_PLACEHOLDER);
+    sourceRepo = ours ? "scaffolded" : "foreign";
   }
 
   let infraRepo: RepoState = "absent";
@@ -128,15 +136,18 @@ async function discover(config: Config, app: string): Promise<DecommissionFindin
     infraRepo = infraSupportsDestroy ? "scaffolded" : "foreign";
   }
 
-  return {
+  const sourceCredential = await federatedCredentialExists(config, owner, src);
+  const findings: DecommissionFindings = {
     environments,
     sourceRepo,
     infraRepo,
     infraSupportsDestroy,
     adoPipelines: await appHasAdoPipelines(config, app),
-    sourceCredential: await federatedCredentialExists(config, owner, src),
-    infraCredential: await federatedCredentialExists(config, owner, infra),
+    sourceCredential,
+    infraCredential: src === infra ? sourceCredential : await federatedCredentialExists(config, owner, infra),
+    repoLayout: repos.layout,
   };
+  return { findings, repos };
 }
 
 export interface DecommissionResult {
@@ -159,8 +170,8 @@ export async function decommissionService(
     throw new Error(`Refusing to decommission "${app}": launchpad-* names belong to the platform itself.`);
   }
 
-  const findings = await discover(config, app);
-  const plan = planDecommission(app, findings);
+  const { findings, repos } = await discover(config, app);
+  const plan = planDecommission(app, findings, repos);
   log.info("decommission_service: plan", { app, dryRun: input.dryRun, findings, blockers: plan.blockers });
 
   if (plan.blockers.length) {
@@ -187,7 +198,7 @@ export async function decommissionService(
 
   // The real teardown can take a while (one Terraform destroy per
   // environment), so it runs as a job (get_job).
-  const job = startJob({ kind: "decommission_service", app }, (ctx) => runDecommission(config, app, plan, findings, ctx));
+  const job = startJob({ kind: "decommission_service", app }, (ctx) => runDecommission(config, app, plan, findings, repos, ctx));
   return {
     appName: app,
     dryRun: false,
@@ -204,12 +215,12 @@ async function runDecommission(
   app: string,
   plan: DecommissionPlan,
   findings: DecommissionFindings,
+  repos: AppRepos,
   ctx: Parameters<Parameters<typeof startJob>[1]>[0],
 ): Promise<DecommissionResult> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const src = sourceRepoName(app);
-  const infra = infraRepoName(app);
+  const { src, infra } = repos;
   const done: DecommissionResult["steps"] = [];
 
   for (const step of plan.steps) {
@@ -229,11 +240,10 @@ async function runDecommission(
           }
           break;
         case "delete-pipelines":
-          await provisionPipelines(config, ctx, app, { action: "destroy" });
+          await provisionPipelines(config, ctx, app, { action: "destroy", repoLayout: repos.layout });
           break;
         case "delete-federated-credentials":
-          await deleteFederatedCredentialForRepo(config, owner, src);
-          await deleteFederatedCredentialForRepo(config, owner, infra);
+          for (const repo of new Set([src, infra])) await deleteFederatedCredentialForRepo(config, owner, repo);
           break;
         case "delete-infra-repo":
           await deleteRepoIfExists(octokit, owner, infra);

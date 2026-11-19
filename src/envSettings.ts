@@ -4,7 +4,8 @@ import { createGithubClient } from "./github/client.js";
 import { getFileText, listDirectoryFiles, putFileContents, waitForWorkflowRun } from "./github/templates.js";
 import { startJob, type Job } from "./jobs.js";
 import { pipelineBackend, runAdoPipeline } from "./appPipelines.js";
-import { infraRepoName, instanceName, validateAppName, validateEnvName } from "./naming.js";
+import { instanceName, validateAppName, validateEnvName } from "./naming.js";
+import { appRepos } from "./repoLayout.js";
 
 // Per-environment Kubernetes settings (Phase 8 item 8.9):
 // <app>-infra/environments/<env>.k8s.yaml (replicas, resources, probes,
@@ -23,16 +24,18 @@ export interface K8sSettings {
   env?: Array<{ name: string; value: string }>;
 }
 
-const settingsPath = (env: string) => `environments/${env}.k8s.yaml`;
+/** The settings file inside the infra repo ("" or "infrastructure/" first, by layout). */
+const settingsPath = (infraDir: string, env: string) => `${infraDir}environments/${env}.k8s.yaml`;
 
 export async function getEnvironmentSettings(config: Config, input: { app: string; env: string }) {
   validateAppName(input.app);
   validateEnvName(input.env);
-  const text = await getFileText(createGithubClient(config), config.GITHUB_OWNER, infraRepoName(input.app), settingsPath(input.env));
+  const { infra, infraDir } = await appRepos(config, input.app);
+  const text = await getFileText(createGithubClient(config), config.GITHUB_OWNER, infra, settingsPath(infraDir, input.env));
   return {
     app: input.app,
     env: input.env,
-    file: `${infraRepoName(input.app)}/${settingsPath(input.env)}`,
+    file: `${infra}/${settingsPath(infraDir, input.env)}`,
     exists: text !== undefined,
     settings: (text ? yaml.load(text) : {}) as K8sSettings,
     defaults: "1 replica; requests 50m CPU / 64Mi, limits 250m / 256Mi; readiness and liveness probes on /healthz; no autoscaling",
@@ -57,14 +60,14 @@ export async function updateEnvironmentSettings(config: Config, input: { app: st
   validateEnvName(input.env);
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const infra = infraRepoName(input.app);
+  const { infra, infraDir } = await appRepos(config, input.app);
   const backend = await pipelineBackend(config, input.app);
   const workflows = backend === "github" ? await listDirectoryFiles(octokit, owner, infra, ".github/workflows") : [];
   if (backend === "github" && !workflows.some((f) => f.path.endsWith("/apply-settings.yml"))) {
     throw new Error(`${infra} predates platform v0.8.0 (no apply-settings workflow); move it with bump-platform-ref.sh first.`);
   }
   const settings = pruneSettings(input.settings);
-  const path = settingsPath(input.env);
+  const path = settingsPath(infraDir, input.env);
   const current = await getFileText(octokit, owner, infra, path);
   const body =
     `# Kubernetes settings for ${instanceName(input.app, input.env)} (validated and applied by apply-settings;\n` +
