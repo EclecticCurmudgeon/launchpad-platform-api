@@ -18,3 +18,11 @@ test("a resumed scaffold keeps its layout", () => {
   assert.equal(chooseRepoLayout({ platformDefault: "single", resumedOn: "split", requested: "split" }), "split");
   assert.throws(() => chooseRepoLayout({ platformDefault: "split", resumedOn: "single", requested: "split" }), /earlier scaffold/);
 });
+
+test("template-only files are deleted from new app repos", async () => {
+  const { templateOnlyDeletions, TEMPLATE_ONLY_FILES } = await import("./appPipelines.js");
+  const d = templateOnlyDeletions();
+  assert.deepEqual(Object.keys(d).sort(), [...TEMPLATE_ONLY_FILES].sort());
+  assert.ok(Object.values(d).every((v) => v === null));
+  assert.ok(TEMPLATE_ONLY_FILES.includes(".github/dependabot.yml"));
+});
