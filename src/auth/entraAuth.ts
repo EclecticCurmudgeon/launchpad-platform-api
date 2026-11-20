@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import type { Config } from "../config.js";
 import { log } from "../util/log.js";
 import { authorizeClaims, type Caller } from "./authorize.js";
@@ -23,12 +23,11 @@ export interface AuthedRequest extends Request {
   launchpadAuth?: Caller;
 }
 
-export function createEntraAuthMiddleware(config: Config) {
-  const jwks = createRemoteJWKSet(
-    new URL(
-      `https://login.microsoftonline.com/${config.AZURE_TENANT_ID}/discovery/v2.0/keys`,
-    ),
-  );
+export function createEntraAuthMiddleware(config: Config, opts: { keys?: JWTVerifyGetKey } = {}) {
+  // Entra's signing keys; tests pass their own (jose createLocalJWKSet).
+  const jwks =
+    opts.keys ??
+    createRemoteJWKSet(new URL(`https://login.microsoftonline.com/${config.AZURE_TENANT_ID}/discovery/v2.0/keys`));
 
   const expectedIssuerV1 = `https://sts.windows.net/${config.AZURE_TENANT_ID}/`;
   const expectedIssuerV2 = `https://login.microsoftonline.com/${config.AZURE_TENANT_ID}/v2.0`;
