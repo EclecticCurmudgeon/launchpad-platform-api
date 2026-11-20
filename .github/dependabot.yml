@@ -1,0 +1,29 @@
+# Dependabot version updates (evolution plan N5). Weekly, into develop.
+# Minor and patch bumps grouped per ecosystem; majors one per PR.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    groups:
+      npm: { update-types: [minor, patch] }
+
+  - package-ecosystem: npm
+    directory: /portal
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    groups:
+      portal: { update-types: [minor, patch] }
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions: { update-types: [minor, patch] }
+
+  - package-ecosystem: docker
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly, day: monday }
