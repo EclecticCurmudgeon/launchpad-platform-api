@@ -5,7 +5,7 @@ import { getFileText, listDirectoryFiles, putFileContents, waitForWorkflowRun } 
 import { startJob, type Job } from "./jobs.js";
 import { pipelineBackend, runAdoPipeline } from "./appPipelines.js";
 import { instanceName, validateAppName, validateEnvName } from "./naming.js";
-import { appRepos } from "./repoLayout.js";
+import { scaffoldedAppRepos } from "./repoLayout.js";
 
 // Per-environment Kubernetes settings (Phase 8 item 8.9):
 // <app>-infra/environments/<env>.k8s.yaml (replicas, resources, probes,
@@ -30,7 +30,7 @@ const settingsPath = (infraDir: string, env: string) => `${infraDir}environments
 export async function getEnvironmentSettings(config: Config, input: { app: string; env: string }) {
   validateAppName(input.app);
   validateEnvName(input.env);
-  const { infra, infraDir } = await appRepos(config, input.app);
+  const { infra, infraDir } = await scaffoldedAppRepos(config, input.app);
   const text = await getFileText(createGithubClient(config), config.GITHUB_OWNER, infra, settingsPath(infraDir, input.env));
   return {
     app: input.app,
@@ -60,7 +60,7 @@ export async function updateEnvironmentSettings(config: Config, input: { app: st
   validateEnvName(input.env);
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  const { infra, infraDir } = await appRepos(config, input.app);
+  const { infra, infraDir } = await scaffoldedAppRepos(config, input.app);
   const backend = await pipelineBackend(config, input.app);
   const workflows = backend === "github" ? await listDirectoryFiles(octokit, owner, infra, ".github/workflows") : [];
   if (backend === "github" && !workflows.some((f) => f.path.endsWith("/apply-settings.yml"))) {

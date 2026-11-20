@@ -65,6 +65,19 @@ export async function appRepos(config: Config, app: string): Promise<AppRepos> {
 }
 
 /**
+ * appRepos() for an operation that needs the app to exist: throws a clear
+ * "not scaffolded" error instead of letting the caller fail later with a
+ * message about a missing file or workflow in a repo that isn't there.
+ */
+export async function scaffoldedAppRepos(config: Config, app: string): Promise<AppRepos> {
+  const repos = await appRepos(config, app);
+  if (repos.layout === "split" && !(await getExistingRepo(createGithubClient(config), config.GITHUB_OWNER, repos.infra))) {
+    throw new Error(`"${app}" isn't scaffolded: found neither ${repos.infra} nor ${singleRepoName(app)} with infrastructure/main.tf.`);
+  }
+  return repos;
+}
+
+/**
  * Layout for a new app: the caller's choice, else the platform default
  * (NEW_APP_REPO_LAYOUT). A resumed scaffold keeps the layout its repos show.
  */
