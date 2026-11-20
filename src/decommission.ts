@@ -25,7 +25,7 @@ export type RepoState = "absent" | "scaffolded" | "foreign";
 
 /** What exists for an app, as found by discover(). */
 export interface DecommissionFindings {
-  /** Environments declared in launchpad-gitops/manifests/<app>/<env>/. */
+  /** Environments declared in launchpad-gitops (applications/ or manifests/<app>/<env>/). */
   environments: string[];
   sourceRepo: RepoState;
   infraRepo: RepoState;
@@ -75,7 +75,7 @@ export function planDecommission(app: string, f: DecommissionFindings, repos: Ap
   if (f.environments.length > 0 && f.infraRepo !== "scaffolded") {
     blockers.push(
       `${app} still has environments (${f.environments.join(", ")}) but no ${infra} repo to destroy them from; ` +
-        `remove manifests/${app}/ from the GitOps repo and the resource groups by hand.`,
+        `remove applications/${app}/ and manifests/${app}/ from the GitOps repo and the resource groups by hand.`,
     );
   }
 

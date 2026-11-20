@@ -279,6 +279,20 @@ export async function filledPipelineCallers(config: Config, templateRepo: string
  * over them so TEMPLATE_REF decides the workflows too, not just the
  * pipelines/ callers (it differs from main only while testing develop).
  */
+/**
+ * Files a template repo keeps for itself (its own Dependabot config and
+ * security checks): GitHub copies them into every repo generated from the
+ * template, so scaffold deletes them from new app repos, and
+ * templateWorkflows() never copies template-*.yml workflows.
+ */
+export const TEMPLATE_ONLY_FILES = [".github/dependabot.yml", ".github/workflows/template-security.yml"] as const;
+const isTemplateOnlyWorkflow = (name: string) => name.startsWith("template-");
+
+/** Deletions for commitFiles(): removes the template-only files (no-op when absent). */
+export function templateOnlyDeletions(): Record<string, null> {
+  return Object.fromEntries(TEMPLATE_ONLY_FILES.map((f) => [f, null]));
+}
+
 export async function templateWorkflows(config: Config, templateRepo: string): Promise<Record<string, string>> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
@@ -290,7 +304,7 @@ export async function templateWorkflows(config: Config, templateRepo: string): P
     if (err?.status !== 404) throw err;
   }
   const out: Record<string, string> = {};
-  for (const e of entries.filter((x) => x.type === "file" && x.name.endsWith(".yml"))) {
+  for (const e of entries.filter((x) => x.type === "file" && x.name.endsWith(".yml") && !isTemplateOnlyWorkflow(x.name))) {
     const text = await getFileText(octokit, owner, templateRepo, e.path, config.TEMPLATE_REF);
     if (text !== undefined) out[e.path] = text;
   }

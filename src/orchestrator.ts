@@ -11,7 +11,7 @@ import {
   setRepoVariable,
   waitForRepoReady,
 } from "./github/templates.js";
-import { APP_NAME_PLACEHOLDER, choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, templateWorkflows, waitForAdoBuildOfCommit } from "./appPipelines.js";
+import { APP_NAME_PLACEHOLDER, choosePipelines, filledPipelineCallers, pipelineBackend, provisionPipelines, templateOnlyDeletions, templateWorkflows, waitForAdoBuildOfCommit } from "./appPipelines.js";
 import { appRepos, chooseRepoLayout, isTemplateBornRepo, reposFor, singleRepoInfraFiles, type RepoLayout } from "./repoLayout.js";
 import { adoEnabled } from "./azureDevOps/client.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
@@ -169,6 +169,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
         ...srcCallers,
         ...srcWorkflowFiles,
         ...(single && !ado ? singleInfra : {}),
+        ...templateOnlyDeletions(),
       };
       if (ado) for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcChanges[f.path] = null;
       const committed = await commitFiles(
@@ -225,7 +226,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     // when the pipeline is defined, and the templates' placeholder YAML made
     // replace-me-app-name-ci (ledger 74). Nothing runs on these pushes:
     // <app>-build doesn't exist yet, and the GitHub workflows are gone.
-    const infraChanges: Record<string, string | null> = { ...infraCallers, ...infraWorkflowFiles };
+    const infraChanges: Record<string, string | null> = { ...infraCallers, ...infraWorkflowFiles, ...templateOnlyDeletions() };
     if (ado) for (const f of await listDirectoryFiles(octokit, owner, infra, ".github/workflows")) infraChanges[f.path] = null;
     if (!single && await commitFiles(octokit, owner, infra, infraChanges, `Bootstrap ${app}: pipeline callers${ado ? " (runs on Azure DevOps)" : ""}`, infraRepo.defaultBranch)) {
       ctx.step(`${infra}: pipeline callers committed${ado ? ", GitHub workflows removed" : ""}`);
@@ -233,7 +234,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
     if (ado) {
       // Single layout: the infrastructure/ folder and every caller come in
       // this same commit, before the pipelines are defined (ledger 74).
-      const srcPre: Record<string, string | null> = { ...srcCallers, ...singleInfra };
+      const srcPre: Record<string, string | null> = { ...srcCallers, ...singleInfra, ...templateOnlyDeletions() };
       for (const f of await listDirectoryFiles(octokit, owner, src, ".github/workflows")) srcPre[f.path] = null;
       const what = single ? "infrastructure/ and pipeline callers" : "pipeline caller";
       if (await commitFiles(octokit, owner, src, srcPre, `Bootstrap ${app}: ${what} (runs on Azure DevOps)`, source!.defaultBranch)) {
@@ -312,7 +313,7 @@ export async function getServiceStatus(config: Config, appName: string) {
     return {
       appName,
       found: false as const,
-      message: `No environments found for "${appName}" in ${config.GITOPS_REPO}/manifests/${appName}/.`,
+      message: `No environments found for "${appName}" in ${config.GITOPS_REPO} (applications/${appName}/ or manifests/${appName}/).`,
     };
   }
 
