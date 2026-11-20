@@ -26,7 +26,7 @@ import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { confirmRemoval, resourceDiff, sameResources, wantedResources } from "./resourceChanges.js";
 import { startJob, type Job, type JobContext } from "./jobs.js";
 import { instanceName, validateAppName, validateEnvName } from "./naming.js";
-import { appRepos } from "./repoLayout.js";
+import { appRepos, scaffoldedAppRepos } from "./repoLayout.js";
 import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } from "./types.js";
 
 // Environment operations (Phase 3, launchpad-platform-infra
@@ -443,6 +443,7 @@ export async function destroyEnvironment(
   if (input.env === "ci" && !input.force) {
     throw new Error(`ci is where every build deploys; destroy it only with force=true (or decommission the whole app).`);
   }
+  await scaffoldedAppRepos(config, input.app);
   return startJob({ kind: "destroy_environment", app: input.app, env: input.env }, (ctx) =>
     destroyEnvironmentSteps(config, ctx, input.app, input.env),
   );
