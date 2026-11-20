@@ -26,6 +26,7 @@ import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
 import { confirmRemoval, resourceDiff, sameResources, wantedResources } from "./resourceChanges.js";
 import { startJob, type Job, type JobContext } from "./jobs.js";
 import { instanceName, validateAppName, validateEnvName } from "./naming.js";
+import { appInstances, gitopsApps, instancePath } from "./gitopsPaths.js";
 import { appRepos, scaffoldedAppRepos } from "./repoLayout.js";
 import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } from "./types.js";
 
@@ -57,23 +58,18 @@ export interface EnvironmentSummary {
   namespace?: string;
 }
 
-/** The app's environments, as declared in launchpad-gitops/manifests/<app>/<env>/. */
+/** The app's environments, as declared in launchpad-gitops (applications/<app>/<env>/, else manifests/<app>/<env>/). */
 export async function listEnvironments(config: Config, app: string): Promise<EnvironmentSummary[]> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
-  let dirs: Array<{ name: string; type: string }> = [];
-  try {
-    const { data } = await octokit.repos.getContent({ owner, repo: config.GITOPS_REPO, path: `manifests/${app}` });
-    dirs = Array.isArray(data) ? data.map((e) => ({ name: e.name, type: e.type })) : [];
-  } catch (err: any) {
-    if (err?.status !== 404) throw err;
-  }
-  const envs = dirs.filter((d) => d.type === "dir").map((d) => d.name);
+  const found = await appInstances(octokit, config, app);
+  if (!found) return [];
   return Promise.all(
-    envs.map(async (env) => {
+    found.envs.map(async (env) => {
+      const dir = instancePath(found.tree, app, env);
       const [valuesText, instanceText] = await Promise.all([
-        getFileText(octokit, owner, config.GITOPS_REPO, `manifests/${app}/${env}/values.yaml`),
-        getFileText(octokit, owner, config.GITOPS_REPO, `manifests/${app}/${env}/instance.yaml`),
+        getFileText(octokit, owner, config.GITOPS_REPO, `${dir}/values.yaml`),
+        getFileText(octokit, owner, config.GITOPS_REPO, `${dir}/instance.yaml`),
       ]);
       const values = (valuesText ? yaml.load(valuesText) : {}) as any;
       const instance = (instanceText ? yaml.load(instanceText) : {}) as any;
@@ -460,16 +456,9 @@ export async function infraHasEnvironmentWorkflows(config: Config, app: string):
   return infraCanDestroy(config, app);
 }
 
-/** Apps with at least one environment, from launchpad-gitops/manifests/. */
+/** Apps with at least one environment in launchpad-gitops (applications/ or manifests/). */
 export async function listApps(config: Config): Promise<string[]> {
-  const octokit = createGithubClient(config);
-  try {
-    const { data } = await octokit.repos.getContent({ owner: config.GITHUB_OWNER, repo: config.GITOPS_REPO, path: "manifests" });
-    return Array.isArray(data) ? data.filter((e) => e.type === "dir").map((e) => e.name).sort() : [];
-  } catch (err: any) {
-    if (err?.status === 404) return [];
-    throw err;
-  }
+  return gitopsApps(createGithubClient(config), config);
 }
 
 /**
