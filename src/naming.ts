@@ -41,8 +41,14 @@ export function validateAppName(app: string): void {
   }
 }
 
+/** Folder names under launchpad-gitops applications/<app>/ that aren't environments (Phase 4). */
+export const RESERVED_ENV_NAMES = ["shared"];
+
 export function validateEnvName(env: string): void {
   if (!ENV_NAME_RE.test(env)) {
     throw new Error(`Invalid environment name "${env}": 2-8 lowercase letters/digits, starting with a letter (e.g. ci, qa, staging).`);
+  }
+  if (RESERVED_ENV_NAMES.includes(env)) {
+    throw new Error(`"${env}" can't be an environment name: applications/<app>/${env}/ holds the app's shared values.`);
   }
 }

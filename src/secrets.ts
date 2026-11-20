@@ -6,6 +6,7 @@ import { createGithubClient } from "./github/client.js";
 import { getFileText } from "./github/templates.js";
 import { validateAppName, validateEnvName } from "./naming.js";
 import { SECRET_NAME } from "./types.js";
+import { appInstances, instancePath } from "./gitopsPaths.js";
 
 // Named secrets (Phase 8 item 8.3, decision S1). An environment's Key Vault
 // holds a placeholder per declared name (modules/keyvault, tagged
@@ -22,7 +23,8 @@ async function environmentVault(config: Config, app: string, env: string) {
   validateAppName(app);
   validateEnvName(env);
   const octokit = createGithubClient(config);
-  const base = `manifests/${app}/${env}`;
+  const found = await appInstances(octokit, config, app);
+  const base = instancePath(found?.tree ?? "manifests", app, env);
   const [valuesText, instanceText] = await Promise.all([
     getFileText(octokit, config.GITHUB_OWNER, config.GITOPS_REPO, `${base}/values.yaml`),
     getFileText(octokit, config.GITHUB_OWNER, config.GITOPS_REPO, `${base}/instance.yaml`),

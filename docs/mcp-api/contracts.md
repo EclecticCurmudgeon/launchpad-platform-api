@@ -62,7 +62,8 @@ traces, tokens, raw backend responses) never appear.
 
 ## Rules every tool follows
 
-* **Names.** App: `^[a-z][a-z0-9-]*$`. Environment: `^[a-z][a-z0-9]{1,7}$`.
+* **Names.** App: `^[a-z][a-z0-9-]*$`. Environment: `^[a-z][a-z0-9]{1,7}$`,
+  except `shared` (reserved: `applications/<app>/shared/` holds app-wide values).
   `<app>-<env>` is the instance name everywhere (namespace, resource
   group, URL host).
 * **Destructive actions need a typed confirmation.** `decommission_service`:
