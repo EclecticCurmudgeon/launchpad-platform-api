@@ -1,8 +1,12 @@
 # launchpad-platform-api — Documentation
 
-1. **[`architecture.md`](./architecture.md)** — how the pieces in `src/`
-   fit together, and why the orchestrator is a plain async function rather
-   than something more elaborate (a workflow engine, a queue).
+**Start with [`mcp-api/`](./mcp-api/README.md)**: how the MCP server and HTTP
+API work (architecture and request lifecycle, auth, contracts, the generated
+tool reference, errors and logging, testing, and walkthroughs for adding a
+tool, an endpoint or a backend). The pages below cover specific topics.
+
+1. **[`architecture.md`](./architecture.md)** — moved to
+   [`mcp-api/architecture.md`](./mcp-api/architecture.md).
 2. **[`auth.md`](./auth.md)** — the Entra ID service-to-service auth model,
    what has to be set up in Entra ID before this will accept a single
    request, and the interactive-sign-in fast-follow.
