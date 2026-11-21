@@ -24,7 +24,7 @@ async function environmentVault(config: Config, app: string, env: string) {
   validateEnvName(env);
   const octokit = createGithubClient(config);
   const found = await appInstances(octokit, config, app);
-  const base = instancePath(found?.tree ?? "manifests", app, env);
+  const base = instancePath(found?.tree ?? "applications", app, env);
   const [valuesText, instanceText] = await Promise.all([
     getFileText(octokit, config.GITHUB_OWNER, config.GITOPS_REPO, `${base}/values.yaml`),
     getFileText(octokit, config.GITHUB_OWNER, config.GITOPS_REPO, `${base}/instance.yaml`),

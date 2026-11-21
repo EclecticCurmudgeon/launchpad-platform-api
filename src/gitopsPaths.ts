@@ -4,13 +4,11 @@ import { RESERVED_ENV_NAMES } from "./naming.js";
 
 // Where an app's instances live in launchpad-gitops (evolution Phase 4,
 // launchpad-platform-infra docs/evolution/08-phase4-plan.md):
-//   applications/<app>/<env>/  the App-of-Apps tree (written since the dual write)
-//   manifests/<app>/<env>/     the ApplicationSet tree (until G6)
-// During the dual write both hold the same files. Readers prefer
-// applications/ and fall back to manifests/, so platform-api works before,
-// during and after the cut-over.
+//   applications/<app>/<env>/  the App-of-Apps tree, the only one since G6
+// (manifests/, the old ApplicationSet tree, is no longer written or read).
+// Kept as a list so a future layout change can be read side by side again.
 
-export const GITOPS_TREES = ["applications", "manifests"] as const;
+export const GITOPS_TREES = ["applications"] as const;
 export type GitopsTree = (typeof GITOPS_TREES)[number];
 
 async function listDirs(octokit: Octokit, config: Config, path: string): Promise<string[] | undefined> {
@@ -32,14 +30,14 @@ export function pickInstances(listings: Partial<Record<GitopsTree, string[] | un
   return undefined;
 }
 
-/** Apps with at least one environment in either tree. */
+/** Apps with at least one environment in any tree. */
 export function mergeApps(...lists: Array<string[] | undefined>): string[] {
   return [...new Set(lists.flatMap((l) => l ?? []))].sort();
 }
 
 export async function appInstances(octokit: Octokit, config: Config, app: string) {
-  const [applications, manifests] = await Promise.all(GITOPS_TREES.map((t) => listDirs(octokit, config, `${t}/${app}`)));
-  return pickInstances({ applications, manifests });
+  const listings = await Promise.all(GITOPS_TREES.map((t) => listDirs(octokit, config, `${t}/${app}`)));
+  return pickInstances(Object.fromEntries(GITOPS_TREES.map((t, i) => [t, listings[i]])));
 }
 
 export async function gitopsApps(octokit: Octokit, config: Config): Promise<string[]> {
