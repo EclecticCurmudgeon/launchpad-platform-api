@@ -56,8 +56,9 @@ The reverse of `scaffold_service` (`src/decommission.ts`). Inputs: `appName`,
 false). It discovers what exists, then runs, in order, skipping anything
 already gone:
 
-1. Delete `manifests/<app>/` from the GitOps repo. The ApplicationSet removes
-   the Application; its `resources-finalizer` prunes the workloads.
+1. Remove `applications/<app>/` from the GitOps repo (each environment's
+   destroy removes its folder). The root Application (App-of-Apps) prunes
+   the instance's Application; its `resources-finalizer` prunes the workloads.
 2. Dispatch `<app>-infra`'s `plan-apply.yml` with `destroy=true` and wait
    (Terraform destroys everything in the app's state, so `enabled_resources`
    is passed empty).
