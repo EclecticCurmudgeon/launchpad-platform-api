@@ -313,7 +313,7 @@ export async function getServiceStatus(config: Config, appName: string) {
     return {
       appName,
       found: false as const,
-      message: `No environments found for "${appName}" in ${config.GITOPS_REPO} (applications/${appName}/ or manifests/${appName}/).`,
+      message: `No environments found for "${appName}" in ${config.GITOPS_REPO} (applications/${appName}/).`,
     };
   }
 

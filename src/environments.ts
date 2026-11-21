@@ -58,7 +58,7 @@ export interface EnvironmentSummary {
   namespace?: string;
 }
 
-/** The app's environments, as declared in launchpad-gitops (applications/<app>/<env>/, else manifests/<app>/<env>/). */
+/** The app's environments, as declared in launchpad-gitops (applications/<app>/<env>/). */
 export async function listEnvironments(config: Config, app: string): Promise<EnvironmentSummary[]> {
   const octokit = createGithubClient(config);
   const owner = config.GITHUB_OWNER;
@@ -456,7 +456,7 @@ export async function infraHasEnvironmentWorkflows(config: Config, app: string):
   return infraCanDestroy(config, app);
 }
 
-/** Apps with at least one environment in launchpad-gitops (applications/ or manifests/). */
+/** Apps with at least one environment in launchpad-gitops (applications/). */
 export async function listApps(config: Config): Promise<string[]> {
   return gitopsApps(createGithubClient(config), config);
 }
