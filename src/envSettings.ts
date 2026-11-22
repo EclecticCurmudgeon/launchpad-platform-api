@@ -1,4 +1,4 @@
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import { getFileText, listDirectoryFiles, putFileContents, waitForWorkflowRun } from "./github/templates.js";

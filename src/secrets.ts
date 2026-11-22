@@ -1,6 +1,6 @@
 import { DefaultAzureCredential } from "@azure/identity";
 import { SecretClient } from "@azure/keyvault-secrets";
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import { getFileText } from "./github/templates.js";

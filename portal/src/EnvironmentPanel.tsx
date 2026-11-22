@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type JSX } from "react";
 import { callTool } from "./mcp";
 
 // One environment's details (Phase 8): its app output (Logs), its named
