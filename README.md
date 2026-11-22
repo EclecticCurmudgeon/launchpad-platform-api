@@ -23,8 +23,10 @@ roadmap's "why now" section.
    as a workflow artifact.
 6. Runs the generic renderer — pure data-merging, no live Azure calls — to
    produce the shared chart's `values.yaml` for this instance.
-7. Commits that `values.yaml` plus a small `instance.yaml` into
-   `launchpad-gitops`. ArgoCD's ApplicationSet takes it from there.
+7. Commits that `values.yaml`, a small `instance.yaml` and the
+   environment's `application.yaml` into
+   `launchpad-gitops/applications/<app>/<env>/`. ArgoCD's root Application
+   (App-of-Apps) takes it from there.
 
 `get_service_status` is the read path: reports what's committed for an
 instance in `launchpad-gitops`, plus live ArgoCD sync/health status if
