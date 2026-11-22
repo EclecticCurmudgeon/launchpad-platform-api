@@ -23,7 +23,7 @@ export function registerEnvironmentTools(server: McpServer, config: Config) {
       description:
         "Creates (or reconciles) another environment of an app, e.g. qa or staging: its own " +
         "namespace, Azure resource group, identity and resources (the app's declared types), " +
-        "deployed at https://<app>-<env>.launchpad.grot.io. The image is copied from another " +
+        `deployed at https://<app>-<env>.${config.BASE_DOMAIN}. The image is copied from another ` +
         "environment (imageFrom, default ci) so the same build is promoted, not rebuilt; or " +
         "imageTag picks an exact build (a commit of <app>-src main that has been built). " +
         "Returns a job id; follow it with get_job.",

@@ -37,11 +37,13 @@ import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } fro
 // (evolution step A5), the pipeline <app>-<operation> (src/appPipelines.ts).
 // All the work happens there; the API only starts and watches it.
 
-const BASE_DOMAIN = "launchpad.grot.io";
+/** An app environment's address. */
+export const appUrl = (config: Pick<Config, "BASE_DOMAIN">, app: string, env: string): string =>
+  `https://${instanceName(app, env)}.${config.BASE_DOMAIN}`;
 
 /** An app environment's Application in the ArgoCD UI. */
-export const argocdAppUrl = (app: string, env: string): string =>
-  `https://argocd.${BASE_DOMAIN}/applications/argocd/${instanceName(app, env)}`;
+export const argocdAppUrl = (config: Pick<Config, "BASE_DOMAIN">, app: string, env: string): string =>
+  `https://argocd.${config.BASE_DOMAIN}/applications/argocd/${instanceName(app, env)}`;
 
 export interface EnvironmentSummary {
   env: string;
@@ -76,8 +78,8 @@ export async function listEnvironments(config: Config, app: string): Promise<Env
       const img = values?.components?.[0]?.image;
       return {
         env,
-        url: `https://${instanceName(app, env)}.${BASE_DOMAIN}`,
-        argocdUrl: argocdAppUrl(app, env),
+        url: appUrl(config, app, env),
+        argocdUrl: argocdAppUrl(config, app, env),
         image: img ? `${img.repository}:${img.tag}` : undefined,
         resources: instance?.resources,
         ...(instance?.pendingRemoval?.length ? { pendingRemoval: instance.pendingRemoval } : {}),
@@ -190,7 +192,7 @@ export async function createEnvironment(
     });
     if (isNew) inputs = await withNewEnvLocation(config, backend, input.app, input.env, inputs);
     await runInfraWorkflow(config, ctx, input.app, "create-environment.yml", inputs, undefined, backend);
-    return { app: input.app, env: input.env, url: `https://${instanceName(input.app, input.env)}.${BASE_DOMAIN}` };
+    return { app: input.app, env: input.env, url: appUrl(config, input.app, input.env) };
   });
 }
 
@@ -225,7 +227,7 @@ export async function promote(config: Config, input: { app: string; from: string
         environmentInputs(descriptor, { env: input.to, image_tag: "", image_from: input.from })), undefined, backend);
       return {
         app: input.app, from: input.from, to: input.to, image: tag, created: true,
-        url: `https://${instanceName(input.app, input.to)}.${BASE_DOMAIN}`,
+        url: appUrl(config, input.app, input.to),
       };
     });
   }
@@ -487,7 +489,7 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
     if (backend === "azure-devops") {
       await runAdoBuild(config, ctx, input.app, sha);
       await followAdoCiHandOff(config, ctx, input.app, startedAt);
-      return { app: input.app, env: "ci", image: sha, url: `https://${instanceName(input.app, "ci")}.${BASE_DOMAIN}` };
+      return { app: input.app, env: "ci", image: sha, url: appUrl(config, input.app, "ci") };
     }
     const runId = await dispatchWorkflowAndGetRunId(octokit, owner, src, "build-push.yml", "main", { commit: sha });
     const url = `https://github.com/${owner}/${src}/actions/runs/${runId}`;
@@ -496,7 +498,7 @@ export async function deploy(config: Config, input: { app: string; commit?: stri
     const conclusion = await waitForWorkflowRun(octokit, owner, src, runId, { timeoutMs: 30 * 60_000 });
     if (conclusion !== "success") throw new Error(`Build and deploy of ${sha.slice(0, 7)} did not succeed (${conclusion}). See ${url}`);
     await followCiHandOff(config, ctx, input.app, startedAt);
-    return { app: input.app, env: "ci", image: sha, url: `https://${instanceName(input.app, "ci")}.${BASE_DOMAIN}` };
+    return { app: input.app, env: "ci", image: sha, url: appUrl(config, input.app, "ci") };
   });
 }
 

@@ -6,7 +6,7 @@ import type { Config } from "../config.js";
 import { log } from "../util/log.js";
 import { createStore } from "./store.js";
 import { chatTools } from "./tools.js";
-import { buildUserMessage, MAX_MESSAGES, streamReply, type TurnInput } from "./turn.js";
+import { buildUserMessage, MAX_MESSAGES, streamReply, systemPrompt, type TurnInput } from "./turn.js";
 
 // The portal's chat panel (Phase 6, launchpad-platform-infra
 // docs/architecture/14-phase6-plan.md). Signed-in portal users only (agents
@@ -91,7 +91,7 @@ export function registerChatRoutes(app: Express, config: Config, auth: (req: Aut
     try {
       const final = await streamReply(
         client,
-        { model: config.CHAT_MODEL, effort: config.CHAT_EFFORT, tools: await chatTools(config) },
+        { model: config.CHAT_MODEL, effort: config.CHAT_EFFORT, system: systemPrompt(config.BASE_DOMAIN), tools: await chatTools(config) },
         messages,
         { text: (delta) => send("text", { delta }) },
       );

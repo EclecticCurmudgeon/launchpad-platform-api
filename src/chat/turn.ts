@@ -46,7 +46,8 @@ export function buildUserMessage(messages: Anthropic.MessageParam[], input: Turn
   return { role: "user", content };
 }
 
-export const SYSTEM_PROMPT = `You are the assistant in the Launchpad portal, an internal developer platform on Azure and GitHub. Apps have environments (ci, qa, staging, ...), each with its own Azure resources (storage, keyvault, sql, servicebus, redis), deployed by ArgoCD at https://<app>-<env>.launchpad.grot.io. Every push to an app's main branch builds one image and deploys it to ci; other environments get a build by promotion.
+/** The chat's system prompt; baseDomain is config.BASE_DOMAIN. */
+export const systemPrompt = (baseDomain: string): string => `You are the assistant in the Launchpad portal, an internal developer platform on Azure and GitHub. Apps have environments (ci, qa, staging, ...), each with its own Azure resources (storage, keyvault, sql, servicebus, redis), deployed by ArgoCD at https://<app>-<env>.${baseDomain}. Every push to an app's main branch builds one image and deploys it to ci; other environments get a build by promotion.
 
 Your tools are the platform's operations. You never run them yourself: each tool call you make is shown to the user as a draft form, which they review, may edit, and run or skip. The result comes back to you as the tool result, or "${NOT_RUN}" if they skipped it. Lookups (list_apps, get_service_status, get_job) also need the user's click, so propose one only when you need it to answer.
 
@@ -63,7 +64,7 @@ export interface TurnEvents {
 /** Streams one Claude reply to the conversation. Returns the final message. */
 export async function streamReply(
   client: Anthropic,
-  opts: { model: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; tools: Anthropic.Tool[] },
+  opts: { model: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; system: string; tools: Anthropic.Tool[] },
   messages: Anthropic.MessageParam[],
   on: TurnEvents,
 ): Promise<Anthropic.Message> {
@@ -74,7 +75,7 @@ export async function streamReply(
     output_config: { effort: opts.effort },
     // Caches the stable prefix (tools, system prompt, earlier turns).
     cache_control: { type: "ephemeral" },
-    system: SYSTEM_PROMPT,
+    system: opts.system,
     tools: opts.tools,
     messages,
   });
