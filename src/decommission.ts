@@ -1,4 +1,4 @@
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import { deleteRepoIfExists, getFileText, repoExists } from "./github/templates.js";
