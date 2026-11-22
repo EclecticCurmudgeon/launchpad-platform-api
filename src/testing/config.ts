@@ -30,6 +30,7 @@ export function testEnv(overrides: Record<string, string> = {}): NodeJS.ProcessE
     AZURE_SUBSCRIPTION_ID: uuid(2),
     AKS_OIDC_ISSUER_URL: "https://oidc.example.test/",
     CHART_VERSION: "0.1.0",
+    BASE_DOMAIN: "launchpad.example.com",
     APP_AZURE_CLIENT_ID: uuid(3),
     ORCHESTRATOR_AZURE_CLIENT_ID: uuid(4),
     ORCHESTRATOR_AZURE_CLIENT_SECRET: "test-secret",

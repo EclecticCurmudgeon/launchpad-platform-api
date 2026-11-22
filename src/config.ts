@@ -4,7 +4,7 @@ import { hydrateSecretsFromKeyVault } from "./azure/keyVaultSecrets.js";
 // Fails fast, with a clear message, if the environment isn't set up
 // correctly — better than a confusing runtime error three calls deep into
 // a scaffold_service invocation.
-const envSchema = z.object({
+export const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
 
   // Set to pull ORCHESTRATOR_AZURE_CLIENT_ID/SECRET, GITHUB_TOKEN,
@@ -26,6 +26,12 @@ const envSchema = z.object({
   AZURE_SUBSCRIPTION_ID: z.string().uuid(),
   AKS_OIDC_ISSUER_URL: z.string().url(),
   CHART_VERSION: z.string().min(1),
+  // The platform's DNS base: an app environment is https://<app>-<env>.<BASE_DOMAIN>
+  // and ArgoCD https://argocd.<BASE_DOMAIN>. In the cluster it comes from
+  // Terraform's base_domain (cluster/platform-api.tf).
+  BASE_DOMAIN: z
+    .string()
+    .regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/, "BASE_DOMAIN must be a DNS name such as launchpad.example.com"),
 
   APP_AZURE_CLIENT_ID: z.string().uuid(),
 

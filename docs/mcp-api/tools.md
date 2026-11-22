@@ -26,7 +26,7 @@
 
 **Create an environment of an app**
 
-Creates (or reconciles) another environment of an app, e.g. qa or staging: its own namespace, Azure resource group, identity and resources (the app's declared types), deployed at https://<app>-<env>.launchpad.grot.io. The image is copied from another environment (imageFrom, default ci) so the same build is promoted, not rebuilt; or imageTag picks an exact build (a commit of <app>-src main that has been built). Returns a job id; follow it with get_job.
+Creates (or reconciles) another environment of an app, e.g. qa or staging: its own namespace, Azure resource group, identity and resources (the app's declared types), deployed at https://<app>-<env>.launchpad.example.com. The image is copied from another environment (imageFrom, default ci) so the same build is promoted, not rebuilt; or imageTag picks an exact build (a commit of <app>-src main that has been built). Returns a job id; follow it with get_job.
 
 | Input | Type | Required | Notes |
 |---|---|---|---|
@@ -173,7 +173,7 @@ Moves environment `to` onto the exact image environment `from` runs (build once,
 
 **Scaffold a new Launchpad application**
 
-Bootstraps a brand-new application end to end: generates its source and infra repos from the Launchpad templates, builds its container image, and creates its first environment, ci (its own Azure resource group, identity and the declared resources: storage, keyvault, sql (serverless Azure SQL), servicebus, redis (Azure Managed Redis); all reached passwordless), deployed at https://<app>-ci.launchpad.grot.io. Every later push to <app>-src redeploys ci. If an earlier scaffold of the same name stopped partway, this resumes it. Returns a job id immediately; follow it with get_job (typically 8-12 minutes).
+Bootstraps a brand-new application end to end: generates its source and infra repos from the Launchpad templates, builds its container image, and creates its first environment, ci (its own Azure resource group, identity and the declared resources: storage, keyvault, sql (serverless Azure SQL), servicebus, redis (Azure Managed Redis); all reached passwordless), deployed at https://<app>-ci.launchpad.example.com. Every later push to <app>-src redeploys ci. If an earlier scaffold of the same name stopped partway, this resumes it. Returns a job id immediately; follow it with get_job (typically 8-12 minutes).
 
 | Input | Type | Required | Notes |
 |---|---|---|---|
