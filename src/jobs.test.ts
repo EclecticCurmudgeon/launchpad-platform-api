@@ -41,3 +41,18 @@ test("listJobs filters by app, newest first", async () => {
   assert.equal(xs.length, 2);
   assert.equal(xs[0].id, second.id);
 });
+
+test("app-wide jobs (scaffold, decommission) don't overlap other jobs of the same app", async () => {
+  _resetJobs();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const first = startJob({ kind: "decommission_service", app: "z" }, () => gate);
+  assert.throws(() => startJob({ kind: "decommission_service", app: "z" }, async () => 1), new RegExp(first.id));
+  assert.throws(() => startJob({ kind: "promote", app: "z", env: "qa" }, async () => 1), /decommission_service/);
+  startJob({ kind: "decommission_service", app: "other" }, async () => 1); // other apps are unaffected
+  release();
+  await settle();
+  const env = startJob({ kind: "promote", app: "z", env: "qa" }, () => new Promise(() => {}));
+  assert.throws(() => startJob({ kind: "scaffold_service", app: "z" }, async () => 1), new RegExp(env.id));
+  startJob({ kind: "deploy", app: "z", env: "ci" }, async () => 1); // non-app-wide jobs may overlap each other
+});
