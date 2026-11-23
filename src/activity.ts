@@ -9,7 +9,7 @@ import { instanceName } from "./naming.js";
 import { log } from "./util/log.js";
 
 // What a job is doing right now (Phase 7, launchpad-platform-infra
-// docs/architecture/15-phase7-plan.md, decisions L1/L2): for each GitHub
+// docs/archive/v2-build/15-phase7-plan.md, decisions L1/L2): for each GitHub
 // run (or Azure DevOps run, src/azureDevOps/activity.ts) it dispatched, the jobs and steps with their status and the tail of
 // each job's log; for operations on an environment, that environment's
 // ArgoCD sync/health and its pods and recent events. Nothing is stored:

@@ -3,7 +3,7 @@ import type { Config } from "./config.js";
 import { RESERVED_ENV_NAMES } from "./naming.js";
 
 // Where an app's instances live in launchpad-gitops (evolution Phase 4,
-// launchpad-platform-infra docs/evolution/08-phase4-plan.md):
+// launchpad-platform-infra docs/archive/evolution/08-phase4-plan.md):
 //   applications/<app>/<env>/  the App-of-Apps tree, the only one since G6
 // (manifests/, the old ApplicationSet tree, is no longer written or read).
 // Kept as a list so a future layout change can be read side by side again.

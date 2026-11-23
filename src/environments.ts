@@ -31,7 +31,7 @@ import { appRepos, scaffoldedAppRepos } from "./repoLayout.js";
 import { KNOWN_RESOURCES, SECRET_NAME, type Descriptor, type KnownResource } from "./types.js";
 
 // Environment operations (Phase 3, launchpad-platform-infra
-// docs/architecture/10-phase3-plan.md). Each one runs an operation of the
+// docs/archive/v2-build/10-phase3-plan.md). Each one runs an operation of the
 // app's <app>-infra repo and tracks it as a job: a GitHub workflow (thin
 // callers of the reusable wf-*.yml) or, once the app is on Azure DevOps
 // (evolution step A5), the pipeline <app>-<operation> (src/appPipelines.ts).
