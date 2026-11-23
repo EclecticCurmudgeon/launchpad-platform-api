@@ -9,7 +9,7 @@ import { chatTools } from "./tools.js";
 import { buildUserMessage, MAX_MESSAGES, streamReply, systemPrompt, type TurnInput } from "./turn.js";
 
 // The portal's chat panel (Phase 6, launchpad-platform-infra
-// docs/architecture/14-phase6-plan.md). Signed-in portal users only (agents
+// docs/archive/v2-build/14-phase6-plan.md). Signed-in portal users only (agents
 // have MCP). A turn streams Claude's reply as server-sent events:
 //   event: text  data: {"delta": "..."}
 //   event: done  data: {"message": <assistant message>, "stopReason": "...", "cutOff": bool}

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { log } from "./util/log.js";
 
 // In-memory job registry (Phase 3 decision J1,
-// launchpad-platform-infra/docs/architecture/10-phase3-plan.md). Long
+// launchpad-platform-infra/docs/archive/v2-build/10-phase3-plan.md). Long
 // operations (scaffold, create/promote/destroy environment, decommission)
 // return a job id at once and run in the background. A job records the
 // API's own steps plus the GitHub workflow runs it dispatched. An API
