@@ -49,38 +49,11 @@ Point it at `http://localhost:3000/mcp`, and add an `Authorization: Bearer
 credentials example. From there you can call `scaffold_service` and
 `get_service_status` interactively and see the raw JSON-RPC traffic —
 useful both for debugging and for understanding what an MCP-capable agent
-actually sends before wiring one up for the live demo (build order step
-8).
+actually sends.
 
-## Unit-testing the renderer
+## Tests
 
-`gitops/renderer.ts` is pure functions with no I/O, so it's the cheapest
-thing in this repo to test without touching GitHub or Azure at all:
-
-```ts
-import { buildChartValues } from "../src/gitops/renderer.js";
-
-const values = buildChartValues(
-  { app: "catalog-service", resources: [], port: 8080 },
-  {
-    resource_group_name: "catalog-service-rg",
-    namespace: "catalog-service",
-    identity_client_id: "11111111-2222-3333-4444-555555555555",
-    identity_principal_id: "...",
-    storage_account_name: null,
-    storage_primary_blob_endpoint: null,
-    keyvault_name: null,
-    keyvault_uri: null,
-  },
-  "abc1234",
-  "launchpadacrxxxxxx.azurecr.io",
-  "00000000-0000-0000-0000-000000000000",
-);
-
-console.assert(values.secretProviderClass.enabled === false);
-```
-
-Run it with `npm test` once you've added a few cases like this under
-`src/**/*.test.ts` (the `test` script in `package.json` already globs for
-that pattern via Node's built-in test runner — no extra test framework
-dependency needed for something this small).
+`npm test` runs the unit tests (`src/**/*.test.ts`, Node's built-in runner).
+What they cover and how to add one: [mcp-api/testing.md](./mcp-api/testing.md).
+Rendering GitOps values lives in `launchpad-platform-infra/tools/render-values`,
+not here.

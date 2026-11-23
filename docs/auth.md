@@ -6,20 +6,14 @@ credentials (client-credentials flow), and presents it to this API. This
 API never handles a credential itself — only validates a token someone
 else already obtained.
 
-## Where the secrets below actually come from now
+## Where the secret values come from
 
-Everything under "One-time Entra ID setup" below still describes the real
-one-time setup — an app registration has to exist, and (for the
-orchestrator app) it still needs a Graph permission admin-consented by a
-human once. What changed is **how the resulting secret values get into
-this app's hands**: `launchpad-platform-infra//cluster/identity.tf` now
-creates the `launchpad-orchestrator` app registration and its client
-secret as code, and writes the secret directly into a Key Vault — nobody
-runs `az ad app credential reset` and copies a value into `.env` anymore.
-Set `AZURE_KEY_VAULT_URI` (see `.env.example`) and this app fetches it
-(and `GITHUB_TOKEN`/`PLATFORM_INFRA_READ_TOKEN`/`ARGOCD_AUTH_TOKEN`)
-automatically at startup. Full picture, including exactly which steps are
-still manual and why: `launchpad-platform-infra/docs/secrets.md`.
+`launchpad-platform-infra/cluster/` creates the `launchpad-orchestrator` app
+registration and its client secret and writes the secret into the platform
+Key Vault. platform-api reads it (and `GITHUB_TOKEN`, the module-reader App
+key, `ARGOCD_AUTH_TOKEN`) from the vault at startup when
+`AZURE_KEY_VAULT_URI` is set. Which steps are still manual, and why:
+`launchpad-platform-infra/docs/secrets.md`.
 
 ## One-time Entra ID setup
 
@@ -166,15 +160,13 @@ process page: `launchpad-platform-infra/docs/processes/portal.md`.
 
 ## Cross-repo git access for generated infra repos' own Terraform
 
-A third, unrelated auth path from the two above: every generated
-`<app>-infra` repo's `plan-apply.yml` needs to `git clone`
-`launchpad-platform-infra` (for the shared `storage`/`keyvault` Terraform
-modules), which is a *different, private* repo from the one the workflow
-is running in. The GITHUB_TOKEN GitHub Actions hands a workflow run
+A third, unrelated auth path: an app's environment workflows (GitHub
+pipelines) `git clone` the Terraform modules from `launchpad-platform-infra`,
+a *different, private* repo from the one the workflow runs in. The GITHUB_TOKEN GitHub Actions hands a workflow run
 automatically is scoped only to that run's own repo — it can't reach any
 other repo, private or not, even one owned by the same account.
 
-**One-time setup (since 2026-10-29: a GitHub App, not a PAT):**
+**One-time setup (a GitHub App, not a PAT):**
 
 1. Create a GitHub App `launchpad-module-reader` on `EclecticCurmudgeon`:
    webhook inactive, Repository permissions **Contents: Read-only** only,
@@ -185,13 +177,13 @@ other repo, private or not, even one owned by the same account.
    `module-reader-private-key` (needs Key Vault Secrets Officer briefly;
    see `launchpad-platform-infra/docs/secrets.md`).
 
-From there it's automatic: `scaffold_service` sets each generated
-`<app>-infra` repo's `MODULE_READER_APP_ID` Actions variable and encrypts
+From there it's automatic: `scaffold_service` sets each GitHub-pipelines
+app repo's `MODULE_READER_APP_ID` Actions variable and encrypts
 the key into its `MODULE_READER_PRIVATE_KEY` Actions secret
 (`setRepoSecret` in `src/github/templates.ts`), right after creating the
-repo and before dispatching `plan-apply.yml`. That workflow mints a 1-hour
+repo and before the first environment workflow runs. The workflow mints a 1-hour
 installation token with `actions/create-github-app-token`, and its
 "Configure git for private module access" step points all `github.com` git
-traffic at it for the run. The private key doesn't expire, unlike the
-fine-grained PAT (`PLATFORM_INFRA_READ_TOKEN`) this replaced, which expired
-mid-demo. See `launchpad-app-infra-template`'s `docs/terraform.md`.
+traffic at it for the run. The private key doesn't expire (a PAT did,
+mid-demo, which is why this replaced it). Azure DevOps apps use the GitHub
+service connection instead. See `launchpad-app-infra-template`'s `docs/terraform.md`.
