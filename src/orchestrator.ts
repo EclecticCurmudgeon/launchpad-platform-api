@@ -1,4 +1,4 @@
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import type { Config } from "./config.js";
 import { createGithubClient } from "./github/client.js";
 import {
@@ -16,7 +16,7 @@ import { appRepos, chooseRepoLayout, isTemplateBornRepo, reposFor, singleRepoInf
 import { adoEnabled } from "./azureDevOps/client.js";
 import { ensureFederatedCredentialForRepo } from "./azure/federatedCredentials.js";
 import { liveApplicationStatus, liveStatusAvailable } from "./argocd.js";
-import { ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
+import { appUrl, ensureCollaborators, ensureEnvDispatch, environmentInputs, listEnvironments, readDescriptor, runInfraWorkflow } from "./environments.js";
 import { startJob, type Job } from "./jobs.js";
 import { infraRepoName, instanceName, singleRepoName, sourceRepoName, validateAppName } from "./naming.js";
 import { log } from "./util/log.js";
@@ -294,7 +294,7 @@ export async function scaffoldService(config: Config, input: ScaffoldServiceInpu
       sourceRepoUrl: source.htmlUrl,
       infraRepoUrl: single ? `${infraRepo.htmlUrl}/tree/${infraRepo.defaultBranch}/infrastructure` : infraRepo.htmlUrl,
       imageTag,
-      environments: { ci: `https://${instanceName(app, "ci")}.launchpad.grot.io` },
+      environments: { ci: appUrl(config, app, "ci") },
       resourcesProvisioned: descriptor.resources,
       summary:
         `Bootstrapped ${app}: source and infra repos created, image ${imageTag} built, ` +

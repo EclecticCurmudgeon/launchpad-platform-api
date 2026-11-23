@@ -15,7 +15,7 @@ export function registerScaffoldServiceTool(server: McpServer, config: Config) {
         "from the Launchpad templates, builds its container image, and creates its first " +
         "environment, ci (its own Azure resource group, identity and the declared resources: " +
         "storage, keyvault, sql (serverless Azure SQL), servicebus, redis (Azure Managed Redis); " +
-        "all reached passwordless), deployed at https://<app>-ci.launchpad.grot.io. Every later push to " +
+        `all reached passwordless), deployed at https://<app>-ci.${config.BASE_DOMAIN}. Every later push to ` +
         "<app>-src redeploys ci. If an earlier scaffold of the same name stopped partway, this " +
         "resumes it. Returns a job id immediately; follow it with get_job (typically 8-12 minutes).",
       inputSchema: {

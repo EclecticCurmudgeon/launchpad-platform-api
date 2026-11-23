@@ -57,10 +57,25 @@ export function listJobs(app?: string): Job[] {
  * Starts `body` in the background and returns the job immediately. The
  * body's return value becomes job.result; a thrown error marks it failed.
  */
+// Jobs that act on the whole app. One of these can't start while any other
+// job for the app is running, and nothing starts while one runs: two
+// overlapping decommissions once queued two destroy pipelines for the same
+// environment, and the second failed after the first deleted the pipelines
+// (launchpad-platform-infra handoff ledger 85).
+const APP_WIDE = new Set(["scaffold_service", "decommission_service"]);
+
 export function startJob(
   meta: { kind: string; app: string; env?: string },
   body: (ctx: JobContext) => Promise<unknown>,
 ): Job {
+  const busy = [...jobs.values()].find(
+    (j) => j.app === meta.app && j.status === "running" && (APP_WIDE.has(meta.kind) || APP_WIDE.has(j.kind)),
+  );
+  if (busy) {
+    throw new Error(
+      `${meta.app} already has a running ${busy.kind} job (${busy.id}); follow it with get_job and try again when it has finished.`,
+    );
+  }
   const job: Job = {
     id: randomUUID(),
     ...meta,

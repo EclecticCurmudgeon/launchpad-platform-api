@@ -114,7 +114,7 @@ async function clusterActivity(config: Config, app: string, env: string) {
   const when = (e: KEvent) => e.lastTimestamp ?? e.eventTime ?? e.metadata.creationTimestamp;
   return {
     namespace: ns,
-    argocdUrl: argocdAppUrl(app, env),
+    argocdUrl: argocdAppUrl(config, app, env),
     application: live && { syncStatus: live.syncStatus, healthStatus: live.healthStatus },
     pods: (pods?.items ?? []).map((p) => {
       const c = p.status.containerStatuses?.[0];
