@@ -20,5 +20,8 @@ Outside this folder: [`../auth.md`](../auth.md) (setting up the Entra apps),
 [`../azure-devops.md`](../azure-devops.md) (apps whose pipelines run in
 Azure DevOps), [`../local-dev.md`](../local-dev.md) (running it locally).
 
-To build an MCP server like this one for a different project, use the
-project-independent skill in [`../../skills/mcp-service/`](../../skills/mcp-service/SKILL.md).
+To build a service like this one for a different workload: the design
+(front doors, orchestration, jobs, guard rails, identity, hosting,
+tooling) is the [MCP/API platform service pattern](../../../launchpad-platform-infra/docs/patterns/mcp-platform-service.md),
+and the code recipe with starter templates is the project-independent
+skill in [`../../skills/mcp-service/`](../../skills/mcp-service/SKILL.md).

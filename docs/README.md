@@ -15,4 +15,6 @@ Specific topics:
 | [local-dev.md](./local-dev.md) | install, type-check, run locally, call the MCP server by hand |
 
 How each process works end to end (scaffold, environments, promote, deploy,
-decommission, ...): `launchpad-platform-infra/docs/processes/`.
+decommission, ...): `launchpad-platform-infra/docs/processes/`. This
+service as a reusable pattern for other workloads:
+[MCP/API platform service](../../launchpad-platform-infra/docs/patterns/mcp-platform-service.md).
